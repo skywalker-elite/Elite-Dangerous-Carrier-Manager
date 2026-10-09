@@ -1,6 +1,6 @@
 """Render the README examples offline; native Windows frames are captured in CI.
 
-Run with: python scripts/generate_screenshots.py --output-dir .cache/screenshots
+Run with: python screenshot_generation/generate_screenshots.py --output-dir .cache/screenshots
 Validation alone needs only Pillow, not the application or a desktop.
 """
 
@@ -24,7 +24,7 @@ from unittest.mock import patch
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-FIXTURES = ROOT / "tests" / "fixtures" / "screenshots"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SNAPSHOT_TIME = datetime(2025, 10, 3, 5, 6, 47, tzinfo=timezone.utc)
 TAB_IMAGES = {
     "jumps": "ss_jump.png",
@@ -71,7 +71,7 @@ class ScreenshotScene:
 @contextmanager
 def screenshot_scene(root, work_dir):
     """Build the same finite real-controller/model/view scene as the GUI tests."""
-    # Direct invocation from scripts/ must also find the repository's modules.
+    # Direct invocation from screenshot_generation/ must also find the repository's modules.
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     with ExitStack() as stack:

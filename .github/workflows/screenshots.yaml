@@ -44,7 +44,7 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
         run: |
           New-Item -ItemType Directory -Path test-results/screenshots -Force | Out-Null
-          $captureArgs = @('scripts/generate_screenshots.py', '--output-dir', 'test-results/screenshots')
+          $captureArgs = @('screenshot_generation/generate_screenshots.py', '--output-dir', 'test-results/screenshots')
           if ($env:RELEASE_TAG) {
             $captureArgs += @('--expected-version', $env:RELEASE_TAG)
           }
@@ -92,7 +92,7 @@ jobs:
           name: screenshots-${{ github.run_id }}
           path: ${{ runner.temp }}/edcm-screenshots
       - name: Validate release captures
-        run: python scripts/generate_screenshots.py --validate-only --output-dir "$CAPTURE_DIR" --expected-version "$RELEASE_TAG" --expected-commit "$GITHUB_SHA"
+        run: python screenshot_generation/generate_screenshots.py --validate-only --output-dir "$CAPTURE_DIR" --expected-version "$RELEASE_TAG" --expected-commit "$GITHUB_SHA"
       - name: Prepare screenshot branch
         run: |
           if git ls-remote --exit-code --heads origin "$SCREENSHOT_BRANCH" >/dev/null; then
@@ -107,7 +107,7 @@ jobs:
           import os
           from pathlib import Path
           import shutil
-          from scripts.generate_screenshots import IMAGE_NAMES
+          from screenshot_generation.generate_screenshots import IMAGE_NAMES
 
           for name in IMAGE_NAMES:
               shutil.copyfile(Path(os.environ['CAPTURE_DIR']) / name, Path('images_readme') / name)
@@ -125,7 +125,7 @@ jobs:
           PY
       - name: Commit image changes and open or update PR
         run: |
-          mapfile -t image_paths < <(python -c 'from scripts.generate_screenshots import IMAGE_NAMES; print("\n".join("images_readme/" + name for name in IMAGE_NAMES))')
+          mapfile -t image_paths < <(python -c 'from screenshot_generation.generate_screenshots import IMAGE_NAMES; print("\n".join("images_readme/" + name for name in IMAGE_NAMES))')
           git add -- "${image_paths[@]}"
           if git diff --cached --quiet; then
             echo "Screenshots already match; no new commit is needed."

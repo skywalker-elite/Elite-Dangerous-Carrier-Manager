@@ -7,7 +7,7 @@ import tkinter as tk
 from PIL import Image
 import pytest
 
-from scripts import generate_screenshots as screenshots
+from screenshot_generation import generate_screenshots as screenshots
 
 
 def test_naive_and_aware_sample_clocks_both_use_utc():
