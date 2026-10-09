@@ -27,29 +27,38 @@ def test_sample_journals_render_every_tab_and_trade_dialog_offline(tk_root, tmp_
         ]
         rows = ctl.view.sheet_jumps.get_sheet_data()
         assert rows[1][5] == 'Jumping'
-        assert rows[1][8] == '0 h 35 m 55 s'
+        assert rows[1][6] == 'N16 (Wregoe NA-W b57-4)'
+        assert rows[1][7] == 'Star'
+        assert rows[1][8] == '0 h 14 m 42 s'
         assert ctl.model.get_rows_pending_decom() == [2]
         assert ctl.view.clock_utc.cget('text') == '05:06:47'
         assert ctl.view.label_version.cget('text') == getCurrentVersion()
-        assert ctl.view.label_timer_stat.cget('text') == 'No recent timer reported'
+        assert ctl.view.label_timer_stat.cget('text') == (
+            'Average jump timer: 00 h 15 m 42 s based on 5 report(s) '
+            'from an hour ago to 42 seconds ago\nTimers are expected to go up'
+        )
         assert len(ctl.view.sheet_finance.get_sheet_data()) == 4  # three carriers + totals
         assert len(ctl.view.sheet_trade.get_sheet_data()) == 2
         assert [row[2:] for row in ctl.view.sheet_cmdr.get_sheet_data()] == [
-            ['Quaaybuwan', 'Blair Relay'], ['Terminus', 'N.A.C. Carrier'], ['Sol', 'Galileo'],
+            ['Quaaybuwan', 'Blair Relay'], ['Terminus', 'N.A.C. Carrier'], ['HIP 78825', 'Nebuchadnezzar'],
         ]
         assert ctl.view.sheet_misc.get_sheet_data()[0][-1] == '22 hours ago'
         assert 'Blair Relay' in ctl.view.sheet_notes.get_sheet_data()[0][-1]
-        assert all(row[-1].startswith('tests/fixtures/screenshots/')
+        assert all(row[-1].startswith('C:\\Users\\Skywalker\\Saved Games\\Frontier Developments\\Elite Dangerous\\')
                    for row in ctl.view.sheet_active_journals.get_sheet_data())
         assert str(ctl.view.checkbox_enable_timer_reporting.cget('state')) == 'disabled'
         for tab in screenshots.TAB_IMAGES:
             width, height = 1080, 600 if tab == 'options' else 420
-            if tab == 'options' and sys.platform != 'win32':
+            if sys.platform != 'win32':
                 # Font substitution on Linux is intentionally not a Windows
-                # pixel-size contract; still verify that all controls render.
-                content = ctl.view.tab_options.scrollable_frame
-                width = max(width, content.winfo_reqwidth() + 40)
-                height = max(height, content.winfo_reqheight() + 100)
+                # pixel-size contract; still verify that all content renders.
+                if tab == 'options':
+                    content = ctl.view.tab_options.scrollable_frame
+                    width = max(width, content.winfo_reqwidth() + 40)
+                    height = max(height, content.winfo_reqheight() + 100)
+                else:
+                    sheet = getattr(ctl.view, 'sheet_' + tab)
+                    width = max(width, sum(sheet.get_column_widths()) + sheet.RI.winfo_reqwidth() + 40)
             tk_root.geometry(f"{width}x{height}")
             ctl.view.tab_controller.select(getattr(ctl.view, 'tab_' + tab))
             if tab == 'notes':

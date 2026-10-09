@@ -12,7 +12,7 @@ import hashlib
 import json
 import locale
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import shutil
 import subprocess
@@ -83,6 +83,7 @@ def screenshot_scene(root, work_dir):
         import model
         import settings
         import sv_ttk
+        import utility
         import view
         from humanize import naturaltime
         import httpx
@@ -124,10 +125,26 @@ def screenshot_scene(root, work_dir):
         stack.enter_context(patch.object(view, "getStockPrice", return_value=(
             market["stock"], market["price"],
         )))
+        timer_stats = (FIXTURES / "timer_stats.json").read_bytes()
+
+        def sample_timer_stats(url, *args, **kwargs):
+            if url != f"{utility.SUPABASE_URL}/rest/v1/rpc/jump_timer_stats_cached_v2":
+                return unexpected(url, *args, **kwargs)
+            response = requests.Response()
+            response.status_code = 200
+            response._content = timer_stats
+            response.url = url
+            return response
+
+        stack.enter_context(patch.object(utility.HTTP_SESSION, "post", sample_timer_stats))
+        # One finite refresh exercises the real response parser without consuming
+        # the application's polling limiter or making a network request.
+        stack.enter_context(patch.object(utility, "getExpectedJumpTimer", utility.getExpectedJumpTimer.__wrapped__))
         stack.enter_context(patch.object(model, "datetime", FrozenDateTime))
-        stack.enter_context(patch.object(model, "naturaltime", lambda value: naturaltime(
-            value, when=SNAPSHOT_TIME,
-        )))
+        for module in (model, utility):
+            stack.enter_context(patch.object(module, "naturaltime", lambda value: naturaltime(
+                value, when=SNAPSHOT_TIME,
+            )))
         work_dir = Path(work_dir)
         work_dir.mkdir(parents=True, exist_ok=True)
         stack.enter_context(patch.object(settings, "getConfigSettingsPath", return_value=str(
@@ -167,7 +184,8 @@ def screenshot_scene(root, work_dir):
         ctl.on_sign_out(show_message=False)
         ctl.set_current_version()
         ctl.update_time(SNAPSHOT_TIME)
-        ctl.view.update_timer_stat("No recent timer reported")
+        ctl.update_timer_stat()
+        ctl.redraw_timer_stat()
         ctl.update_tables_fast(SNAPSHOT_TIME)
         ctl.update_tables_slow(SNAPSHOT_TIME)
         ctl.load_notes()
@@ -175,7 +193,12 @@ def screenshot_scene(root, work_dir):
         if len(active_journals) != 3 or not all(Path(record.journal_file).is_relative_to(ROOT)
                                               for record in active_journals):
             raise RuntimeError("Screenshot fixtures must contain three active sample journals")
-        active_journals = [record._replace(journal_file=Path(record.journal_file).relative_to(ROOT).as_posix())
+        sample_directory = PureWindowsPath(json.loads(
+            (FIXTURES / "scene.json").read_text(encoding="utf-8"),
+        )["journal_directory"])
+        # Read only repository fixtures; display the same fictional Windows
+        # installation on developer machines and both CI test platforms.
+        active_journals = [record._replace(journal_file=str(sample_directory / Path(record.journal_file).name))
                            for record in active_journals]
         ctl.view.update_table_active_journals(active_journals)
         errors = []
