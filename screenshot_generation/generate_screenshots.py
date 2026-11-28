@@ -26,6 +26,9 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SNAPSHOT_TIME = datetime(2025, 10, 3, 5, 6, 47, tzinfo=timezone.utc)
+WINDOW_WIDTH = 1080
+WINDOW_HEIGHT = 420
+OPTIONS_HEIGHT = 600
 TAB_IMAGES = {
     "jumps": "ss_jump.png",
     "trade": "ss_trade.png",
@@ -163,7 +166,11 @@ def screenshot_scene(root, work_dir):
         sv_ttk.use_dark_theme(root=root)
         root.tk.call("tk", "scaling", 96 / 72)
         root.title("Elite Dangerous Carrier Manager")
-        root.geometry("1080x420+40+40")
+        if sys.platform == "win32":
+            # Tk defaults to a screen-dependent maximum on Windows. PrintWindow
+            # can render the full capture window even when it extends offscreen.
+            root.maxsize(WINDOW_WIDTH, OPTIONS_HEIGHT)
+        root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+40+40")
         from PIL import ImageTk
         photo = Image.open(ROOT / "images" / "EDCM.png")
         icons = [ImageTk.PhotoImage(photo.resize((size, size)), master=root) for size in (16, 32, 48)]
@@ -306,8 +313,8 @@ def validate_image(image, name):
     if name == "ss_trade_post.png":
         valid_size = 700 <= width <= 1200 and 80 <= height <= 240
     else:
-        client_height = 600 if name == "ss_options.png" else 420
-        valid_size = 1080 <= width <= 1120 and client_height <= height <= client_height + 100
+        client_height = OPTIONS_HEIGHT if name == "ss_options.png" else WINDOW_HEIGHT
+        valid_size = WINDOW_WIDTH <= width <= WINDOW_WIDTH + 40 and client_height <= height <= client_height + 100
     if not valid_size:
         raise ValueError(f"{name}: unexpected capture dimensions {image.size}")
     # Text, backgrounds and the theme must all be present, even if PrintWindow
@@ -356,8 +363,13 @@ def verify_visible_content(scene, tab):
     if tab == "options":
         content = view.tab_options.scrollable_frame
         canvas = view.tab_options.canvas
-        if content.winfo_reqwidth() > canvas.winfo_width() or content.winfo_reqheight() > canvas.winfo_height():
-            raise RuntimeError("Options screenshot would clip controls")
+        required_width, required_height = content.winfo_reqwidth(), content.winfo_reqheight()
+        available_width, available_height = canvas.winfo_width(), canvas.winfo_height()
+        if required_width > available_width or required_height > available_height:
+            raise RuntimeError(
+                f"Options screenshot would clip controls: {required_width}x{required_height} required, "
+                f"{available_width}x{available_height} available"
+            )
     else:
         sheet = getattr(view, "sheet_" + tab)
         if not sheet.get_sheet_data():
@@ -394,7 +406,8 @@ def generate(output_dir, expected_version=None):
         diagnostics["source_commit"] = commit.stdout.strip() if commit.returncode == 0 else None
         with TemporaryDirectory(prefix="edcm-screenshots-") as work_dir, screenshot_scene(root, work_dir) as scene:
             for tab, name in TAB_IMAGES.items():
-                root.geometry(f"1080x{600 if tab == 'options' else 420}+40+40")
+                height = OPTIONS_HEIGHT if tab == "options" else WINDOW_HEIGHT
+                root.geometry(f"{WINDOW_WIDTH}x{height}+40+40")
                 scene.controller.view.tab_controller.select(getattr(scene.controller.view, "tab_" + tab))
                 if tab == "notes":
                     root.after_idle(scene.controller.view.resize_note_column)
@@ -405,7 +418,7 @@ def generate(output_dir, expected_version=None):
             # order. Its station and market boundaries are supplied above.
             ctl = scene.controller
             ctl.view.tab_controller.select(ctl.view.tab_jumps)
-            root.geometry("1080x420+40+40")
+            root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+40+40")
             ctl.handle_post_trade_logic(0, ctl.model.sorted_ids_display(), ctl.view.sheet_jumps)
             dialogs = [child for child in root.winfo_children() if isinstance(child, tk.Toplevel)]
             if len(dialogs) != 1:

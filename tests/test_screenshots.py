@@ -48,7 +48,8 @@ def test_sample_journals_render_every_tab_and_trade_dialog_offline(tk_root, tmp_
                    for row in ctl.view.sheet_active_journals.get_sheet_data())
         assert str(ctl.view.checkbox_enable_timer_reporting.cget('state')) == 'disabled'
         for tab in screenshots.TAB_IMAGES:
-            width, height = 1080, 600 if tab == 'options' else 420
+            width = screenshots.WINDOW_WIDTH
+            height = screenshots.OPTIONS_HEIGHT if tab == 'options' else screenshots.WINDOW_HEIGHT
             if sys.platform != 'win32':
                 # Font substitution on Linux is intentionally not a Windows
                 # pixel-size contract; still verify that all content renders.
@@ -171,8 +172,11 @@ def test_invalid_capture_cannot_be_published(capture_directory, current_version,
 @pytest.mark.gui
 @pytest.mark.skipif(sys.platform != 'win32', reason='Native Windows capture')
 def test_native_capture_is_repeatable_and_includes_frame(tk_root, tmp_path):
+    # Reproduce the width limit of the small Windows CI desktop.
+    tk_root.maxsize(1028, 768)
     with screenshots.screenshot_scene(tk_root, tmp_path) as scene:
         scene.settle()
+        assert tk_root.winfo_width() == screenshots.WINDOW_WIDTH
         first = screenshots.capture_window(tk_root)
         second = screenshots.capture_window(tk_root)
         screenshots.validate_image(first, 'ss_jump.png')
