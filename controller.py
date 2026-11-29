@@ -1788,12 +1788,12 @@ class CarrierController:
         if current_system is None:
             return
         if current_system in ladder_systems:
-            if current_system in ['Col 285 Sector YF-D c13-18', 'Wregoe NA-W B57-4']:
+            if current_system in ['Col 285 Sector YF-D c13-18', 'Wregoe NA-W b57-4']:
                 direction = 'up'
             elif current_system == 'HIP 58832':
                 direction = 'down'
             elif self.model.get_cargo_tonnage(carrierID) > 2000:
-                if current_system in ladder_route_up['System Name'].values:
+                if current_system in ladder_route_up['System Name']:
                     direction = 'up'
                 else:
                     return
