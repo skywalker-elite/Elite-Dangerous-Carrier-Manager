@@ -849,7 +849,6 @@ class RouteView:
         self.button_clear_route = ttk.Button(self.bottom_bar_route, text='Clear Route')
         self.button_clear_route.pack(side='left', anchor='w')
 
-        center_window_relative_to_parent(self.popup, root)
         self.popup.focus_set()
 
     def set_data(self, data: pd.DataFrame|None, hide_extra_columns=False):

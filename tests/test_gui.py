@@ -88,6 +88,43 @@ def test_active_journal_tab_can_be_shown_and_hidden(tk_root):
         assert view.tab_controller.tab(view.tab_active_journals, 'state') == ('normal' if shown else 'hidden')
 
 
+def test_main_and_route_save_size_and_position(tk_root, tmp_path, monkeypatch):
+    ctl, _ = build_app(tk_root, tmp_path, monkeypatch)
+    ctl.settings = module.Settings()
+    ctl.route_views = {}
+    monkeypatch.setattr(ctl, 'get_selected_row', Mock(return_value=0))
+    monkeypatch.setattr(
+        CarrierController, '_on_configure',
+        module.debounce(0)(CarrierController._on_configure.__wrapped__),
+    )
+    tk_root.deiconify()
+    ctl.save_window_geometry_on_configure()
+    ctl.button_click_open_route()
+    tk_root.update()
+    route_view = ctl.route_views[1]
+
+    route_view.popup.geometry('960x520+110+130')
+    tk_root.update()
+    assert module.Settings().get('UI', 'route_window_size') == '960x520+110+130'
+    route_view.popup.geometry('+160+180')
+    tk_root.update()
+    assert module.Settings().get('UI', 'route_window_size') == '960x520+160+180'
+    route_view.close()
+
+    ctl.button_click_open_route()
+    tk_root.update()
+    popup = ctl.route_views[1].popup
+    assert popup.geometry() == '960x520+160+180'
+
+    tk_root.geometry('1000x460+50+70')
+    tk_root.update()
+    tk_root.geometry('+90+100')
+    tk_root.update()
+    saved = module.Settings()
+    assert saved.get('UI', 'window_size') == '1000x460+90+100'
+    assert saved.get('UI', 'route_window_size') == '960x520+160+180'
+
+
 @pytest.fixture
 def timer_app(tk_root, monkeypatch):
     """Real timer UI and bindings with background work and external I/O isolated."""
@@ -103,7 +140,7 @@ def timer_app(tk_root, monkeypatch):
     monkeypatch.setattr(module, 'threading', SimpleNamespace(Thread=Mock()))
     for name in ('load_settings', 'update_journals', 'check_time_skew', 'set_current_version',
                  'redraw_fast', 'redraw_slow', 'load_notes', 'check_app_update',
-                 'on_sign_in', 'on_sign_out', 'save_window_size_on_resize'):
+                 'on_sign_in', 'on_sign_out', 'save_window_geometry_on_configure'):
         monkeypatch.setattr(CarrierController, name, Mock())
     browser = Mock()
     monkeypatch.setattr(module, 'open_new_tab', browser)

@@ -14,7 +14,7 @@ from webbrowser import open_new_tab
 from datetime import datetime, timezone, timedelta, date
 from os import makedirs, path, remove
 from shutil import copyfile
-from tkinter import TclError, Tk, filedialog
+from tkinter import TclError, Tk, Toplevel, filedialog
 import traceback
 import tomlkit
 import pickle
@@ -183,7 +183,7 @@ class CarrierController:
         self.auth_handler.register_auth_event_callback('SIGNED_IN', lambda: self._queue_ui_callback(self.on_sign_in))
         self.auth_handler.register_auth_event_callback('SIGNED_OUT', lambda: self._queue_ui_callback(self.on_sign_out))
 
-        self.save_window_size_on_resize()
+        self.save_window_geometry_on_configure()
 
     def _schedule_journal_update(self):
         self._queue_ui_callback(self._schedule_journal_update_on_ui)
@@ -698,7 +698,8 @@ class CarrierController:
             total = f'Total\n{len(data):,} orders\n{data["Amount"].apply(lambda x: int(x.replace(",", ""))).sum():,} tons\n{sum(int(row[3].replace(",", "")) * int(row[5].replace(",", "")) for row in data.values.tolist()):,} cr value'
             loads = f'Loads\n{len(data_loads):,} orders\n{data_loads["Amount"].apply(lambda x: int(x.replace(",", ""))).sum():,} tons\n{sum(int(row[3].replace(",", "")) * int(row[5].replace(",", "")) for row in data_loads.values.tolist()):,} cr value'
             unloads = f'Unloads\n{len(data_unloads):,} orders\n{data_unloads["Amount"].apply(lambda x: int(x.replace(",", ""))).sum():,} tons\n{sum(int(row[3].replace(",", "")) * int(row[5].replace(",", "")) for row in data_unloads.values.tolist()):,} cr value'
-            trade_history_view = TradeHistoryView(self.view.root, data=data.values.tolist(), total=total, loads=loads, unloads=unloads, carrier_name=carrier_name, window_size=self.settings.get('UI', 'window_size'))
+            window_size = re.split(r'[+-]', self.settings.get('UI', 'window_size'), maxsplit=1)[0]
+            trade_history_view = TradeHistoryView(self.view.root, data=data.values.tolist(), total=total, loads=loads, unloads=unloads, carrier_name=carrier_name, window_size=window_size)
             trade_history_view.button_export_csv.configure(command=lambda: self.save_df_as_csv(data, file_name=f'trade_history_{carrier_name}.csv'))
 
     def save_df_as_csv(self, data: pd.DataFrame, file_name: str=None):
@@ -1390,12 +1391,17 @@ class CarrierController:
             route = None
             if route_info is not None:
                 route = route_info['route']
-            self.route_views[carrierID] = RouteView(self.view.root, carrier_name, route, lambda: self.route_views.pop(carrierID), window_size=self.settings.get('UI', 'window_size'))
-            self.route_views[carrierID].button_plot_route.configure(command=lambda: self.button_click_open_route_plotter(carrierID))
-            self.route_views[carrierID].button_import_route.configure(command=lambda: self.button_click_import_route(carrierID))
-            self.route_views[carrierID].button_set_ladder_route_up.configure(command=lambda: self.button_click_set_ladder_route_up(carrierID))
-            self.route_views[carrierID].button_set_ladder_route_down.configure(command=lambda: self.button_click_set_ladder_route_down(carrierID))
-            self.route_views[carrierID].button_clear_route.configure(command=lambda: self.button_click_clear_route(carrierID))
+            route_view = RouteView(
+                self.view.root, carrier_name, route, lambda: self.route_views.pop(carrierID),
+                window_size=self.settings.get('UI', 'route_window_size'),
+            )
+            self.route_views[carrierID] = route_view
+            self.save_window_geometry_on_configure(route_view.popup)
+            route_view.button_plot_route.configure(command=lambda: self.button_click_open_route_plotter(carrierID))
+            route_view.button_import_route.configure(command=lambda: self.button_click_import_route(carrierID))
+            route_view.button_set_ladder_route_up.configure(command=lambda: self.button_click_set_ladder_route_up(carrierID))
+            route_view.button_set_ladder_route_down.configure(command=lambda: self.button_click_set_ladder_route_down(carrierID))
+            route_view.button_clear_route.configure(command=lambda: self.button_click_clear_route(carrierID))
         else:
             self.view.show_message_box_warning('Warning', 'Please select one carrier and one carrier only!')
 
@@ -1885,9 +1891,24 @@ class CarrierController:
             self.minimize_hint_sent = True
         self.root.withdraw()
 
-    def save_window_size_on_resize(self):
-        self.root.bind('<Configure>', self._on_configure)
+    def save_window_geometry_on_configure(self, popup: Toplevel | None = None):
+        window = popup if popup is not None else self.root
+        key = 'route_window_size' if popup is not None else 'window_size'
+        last_geometry = window.geometry() if window.winfo_ismapped() else None
 
-    @debounce(10)
-    def _on_configure(self, event):
-        self.settings.set_config('UI', 'window_size', value=f'{self.root.winfo_width()}x{self.root.winfo_height()}')
+        def on_configure(event):
+            nonlocal last_geometry
+            # The window binding also receives Configure events from child widgets.
+            if event.widget is not window or (popup is not None and popup.state() != 'normal'):
+                return
+            geometry = window.geometry()
+            if last_geometry is not None and geometry != last_geometry:
+                self._on_configure(key, geometry)
+            last_geometry = geometry
+
+        window.bind('<Configure>', on_configure, add='+')
+
+    @debounce(5)
+    def _on_configure(self, key: str, geometry: str):
+        self.settings.set_config('UI', key, value=geometry)
+        self.settings.merge_config()
