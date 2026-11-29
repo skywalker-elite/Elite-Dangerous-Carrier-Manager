@@ -23,7 +23,7 @@ jobs:
           upload_exe_with_name: 'EDCM'
   
   pyinstaller-build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Create Executable
         uses: skywalkerctu/pyinstaller-action@v1.3.0
