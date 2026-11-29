@@ -46,8 +46,14 @@ Financial information at a glance
 ![Services](images_readme/ss_services.png)
 Sees all services available on your carriers
 
+![CMDR tab](images_readme/ss_cmdr.png)
+Commander information and locations
+
 ![Miscellaneous](images_readme/ss_miscellaneous.png)
 Miscellaneous information about your carriers
+
+![Notes tab](images_readme/ss_notes.png)
+Notes for each carrier
 
 ![Trade post](images_readme/ss_trade_post.png)
 Easy trade posting with auto populated information
@@ -228,4 +234,4 @@ Thank you to all the beta testers from the <a href=https://pilotstradenetwork.co
 ## Disclaimers
 Although influenced a lot by the <a href=https://pilotstradenetwork.com>Pilots Trade Network (PTN)</a> in its design, EDCM is not endorsed by or affliated with the PTN and is not an offical tool of any player group. 
 
-EDCM is a third-party tool and is not affiliated with or endorsed by Frontier Developments, the developers of Elite Dangerous. 
+EDCM is a third-party tool and is not affiliated with or endorsed by Frontier Developments, the developers of Elite Dangerous.
