@@ -12,7 +12,7 @@ import utility
 from config import font_sizes
 from controller import CarrierController
 from model import CarrierModel
-from view import CarrierView
+from view import CarrierView, RoutePlotterView
 from tests.journal_helpers import (
     NOW, append_events, event, freeze_clock, sample_events, write_journal,
 )
@@ -123,6 +123,70 @@ def test_main_and_route_save_size_and_position(tk_root, tmp_path, monkeypatch):
     saved = module.Settings()
     assert saved.get('UI', 'window_size') == '1000x460+90+100'
     assert saved.get('UI', 'route_window_size') == '960x520+160+180'
+
+
+@pytest.fixture
+def route_plotter(tk_root):
+    tk_root.deiconify()
+    plotter = RoutePlotterView(
+        tk_root, tk_root, 'Test Carrier', 'Sol', 12000, 500,
+        on_close=Mock(), on_system_name_changed=Mock(), on_system_selected=Mock(),
+        on_plot_route=Mock(),
+    )
+    tk_root.update()
+    return plotter
+
+
+@pytest.mark.parametrize(('capacity', 'expected', 'submit'), [
+    ('12000+500', '12500', False),
+    ('12000 - 500 + 25', '11525', False),
+    ('25 - 50', '-25', False),
+    ('12000', '12000', False),
+    ('12000 +', '12000 +', False),
+    ('12000 * 2', '12000 * 2', False),
+    ('12 000 + 500', '12 000 + 500', False),
+    ('12000 - 500', '11500', True),
+])
+def test_route_plotter_calculates_capacity_used(tk_root, route_plotter, capacity, expected, submit):
+    entry = route_plotter.entry_capacity_used
+    entry.focus_force()
+    tk_root.update()
+    assert tk_root.focus_get() == entry
+    entry.delete(0, 'end')
+    entry.insert(0, capacity)
+    assert entry.get() == capacity
+
+    if submit:
+        route_plotter.set_plot_route_enabled(True)
+        route_plotter.button_plot_route.invoke()
+        route_plotter.on_plot_route.assert_called_once_with(expected)
+    else:
+        route_plotter.cbox_end_system.focus_force()
+        tk_root.update()
+        route_plotter.on_plot_route.assert_not_called()
+
+    assert entry.get() == expected
+
+
+@pytest.mark.parametrize(('clicked_widget', 'focused_widget', 'expected'), [
+    ('popup', 'popup', '11500'),
+    ('label_capacity_used', 'popup', '11500'),
+    ('entry_capacity_used', 'entry_capacity_used', '12000 - 500'),
+])
+def test_route_plotter_handles_capacity_clicks(tk_root, route_plotter, clicked_widget, focused_widget, expected):
+    entry = route_plotter.entry_capacity_used
+    entry.focus_force()
+    tk_root.update()
+    assert tk_root.focus_get() == entry
+    entry.delete(0, 'end')
+    entry.insert(0, '12000 - 500')
+
+    getattr(route_plotter, clicked_widget).event_generate('<Button-1>', x=1, y=1)
+    tk_root.update()
+
+    assert tk_root.focus_get() == getattr(route_plotter, focused_widget)
+    assert entry.get() == expected
+    route_plotter.on_plot_route.assert_not_called()
 
 
 @pytest.fixture

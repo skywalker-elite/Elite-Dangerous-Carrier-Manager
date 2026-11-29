@@ -1,4 +1,5 @@
 from __future__ import annotations
+import re
 import tkinter as tk
 from tkinter import ttk
 from tksheet import Sheet
@@ -865,8 +866,9 @@ class RouteView:
         self.popup.destroy()
 
 class RoutePlotterView:
-    def __init__(self, root: tk.Tk, carrier_name:str, start_system:str, capacity_used:int, cargo_tonnage:int, on_close, on_system_name_changed:Callable[[Literal['start', 'end'], str], None], on_system_selected:Callable[[Literal['start', 'end'], str], None], on_plot_route:Callable[[str], None]):
+    def __init__(self, root: tk.Tk, parent: tk.Widget, carrier_name:str, start_system:str, capacity_used:int, cargo_tonnage:int, on_close, on_system_name_changed:Callable[[Literal['start', 'end'], str], None], on_system_selected:Callable[[Literal['start', 'end'], str], None], on_plot_route:Callable[[str], None]):
         self.root = root
+        self.parent = parent if parent is not None else root
         self.on_close = on_close
         self.on_system_name_changed = on_system_name_changed
         self.on_system_selected = on_system_selected
@@ -912,25 +914,53 @@ class RoutePlotterView:
         self.label_capacity_used = ttk.Label(self.popup, text='Capacity Used:')
         self.label_capacity_used.grid(row=0, column=4, padx=10, pady=10, sticky='w')
         self.entry_capacity_used = ttk.Entry(self.popup)
-        self.entry_capacity_used.insert(0, str(capacity_used))
+        self.entry_capacity_used.insert(0, str(capacity_used + cargo_tonnage))
         self.entry_capacity_used.grid(row=0, column=5, padx=10, pady=10, sticky='w')
+        self.entry_capacity_used.bind('<FocusOut>', self._calculate_capacity_used)
 
-        self.label_capacity_used_explanation = ttk.Label(self.popup, text=f'Capacity used should be {capacity_used}, assuming all your {cargo_tonnage} tons of cargo is tritium.')
+        self.label_capacity_used_explanation = ttk.Label(self.popup, text=f'Your carrier has a total capacity of {capacity_used + cargo_tonnage} tons (cargo: {cargo_tonnage} tons everything else: {capacity_used} tons).')
         self.label_capacity_used_explanation.grid(row=1, column=0, padx=10, pady=10, sticky='e', columnspan=6)
 
-        self.label_spansh_ack = ttk.Label(self.popup, text='Route plotting is powered by Spansh (https://spansh.co.uk/).')
+        self.label_spansh_ack = ttk.Label(self.popup, text='Route plotting is powered by Spansh (https://spansh.co.uk).')
         self.label_spansh_ack.grid(row=2, column=0, columnspan=6, padx=10, pady=10, sticky='')
 
         self.button_plot_route = ttk.Button(
             self.popup,
             text='Plot Route',
             state='disabled',
-            command=lambda: self.on_plot_route(self.entry_capacity_used.get()),
+            command=self._on_plot_route,
         )
         self.button_plot_route.grid(row=3, column=0, padx=10, pady=10, sticky='', columnspan=6)
 
-        center_window_relative_to_parent(self.popup, root)
+        # The toplevel binding receives clicks on child widgets as well.
+        self.popup.bind('<Button-1>', self._focus_popup_on_background_click, add='+')
+        center_window_relative_to_parent(self.popup, self.parent)
         self.popup.focus_set()
+
+    def _focus_popup_on_background_click(self, event):
+        if event.widget is not self.popup and not isinstance(event.widget, ttk.Label):
+            return
+        focused_path = str(self.popup.tk.call('focus'))
+        if focused_path == str(self.entry_capacity_used) or focused_path == str(self.cbox_start_system) or focused_path == str(self.cbox_end_system):
+            self.popup.focus_set()
+
+    def _calculate_capacity_used(self, _event=None):
+        capacity_text = self.entry_capacity_used.get().strip()
+        if re.fullmatch(r'[+-]?\d+(?:\s*[+-]\s*\d+)+', capacity_text) is None:
+            return
+
+        terms = re.findall(r'[+-]?\d+', ''.join(capacity_text.split()))
+        try:
+            result = str(sum(map(int, terms)))
+        except ValueError:
+            return
+
+        self.entry_capacity_used.delete(0, tk.END)
+        self.entry_capacity_used.insert(0, result)
+
+    def _on_plot_route(self):
+        self._calculate_capacity_used()
+        self.on_plot_route(self.entry_capacity_used.get())
 
     def close(self):
         self.hide_system_suggestions()

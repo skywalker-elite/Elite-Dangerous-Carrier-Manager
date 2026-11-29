@@ -1411,10 +1411,14 @@ class CarrierController:
             if not self.view.show_message_box_askyesno('Warning', 'This carrier already has a route plotted. Do you want to overwrite it?'):
                 return
             self.model.routes.pop(carrierID, None)
+        if carrierID in self.route_plotter_views.keys():
+            self.route_plotter_views[carrierID].popup.focus_set()
+            return
         carrier_name = self.model.get_name(carrierID)
         current_system = self.model.get_current_or_destination_system(carrierID)
         self.route_plotter_views[carrierID] = RoutePlotterView(
             self.view.root,
+            self.route_views[carrierID].popup,
             carrier_name,
             current_system,
             self.model.get_capacity_used(carrierID),
@@ -1603,8 +1607,8 @@ class CarrierController:
             job_id = plotRoute(
                 start_system_id64,
                 end_system_id64,
-                total_capacity,
-                total_capacity,
+                60000 if self.model.is_squadron_carrier(carrierID) else 25000,
+                15000 if self.model.is_squadron_carrier(carrierID) else 25000,
                 capacity_used,
             )
         except Exception as error:
@@ -1805,7 +1809,8 @@ class CarrierController:
             self.auto_set_ladder_route(carrierID)
 
     def button_click_clear_route(self, carrierID:int):
-        self.model.routes.pop(carrierID)
+        if carrierID in self.model.routes:
+            self.model.routes.pop(carrierID)
         self.route_views[carrierID].set_data(None)
         os.remove(getRoutePath(carrierID))
         self.redraw_fast()
