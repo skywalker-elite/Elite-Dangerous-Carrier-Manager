@@ -13,7 +13,7 @@ jobs:
     uses: ./.github/workflows/tests.yaml
 
   create-release:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: regression
     permissions:
       contents: write
@@ -59,7 +59,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
 
   pyinstaller-build-linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: create-release
     permissions:
       contents: write
@@ -213,7 +213,7 @@ jobs:
           path: ${{ steps.attestation.outputs.bundle-path }}
 
   upload-attestations:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [create-release, pyinstaller-build-linux, pyinstaller-build]
     permissions:
       contents: write
