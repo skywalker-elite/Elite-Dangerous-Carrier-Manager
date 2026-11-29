@@ -92,6 +92,8 @@ def test_main_and_route_save_size_and_position(tk_root, tmp_path, monkeypatch):
     ctl, _ = build_app(tk_root, tmp_path, monkeypatch)
     ctl.settings = module.Settings()
     ctl.route_views = {}
+    ctl.route_plotter_views = {}
+    ctl._route_import_progress_windows = {}
     monkeypatch.setattr(ctl, 'get_selected_row', Mock(return_value=0))
     monkeypatch.setattr(
         CarrierController, '_on_configure',
@@ -166,6 +168,24 @@ def test_route_plotter_calculates_capacity_used(tk_root, route_plotter, capacity
         route_plotter.on_plot_route.assert_not_called()
 
     assert entry.get() == expected
+
+
+@pytest.mark.parametrize('cargo_tonnage', [None, 500])
+def test_route_plotter_accepts_manual_capacity_when_stats_are_unavailable(tk_root, cargo_tonnage):
+    on_plot_route = Mock()
+    plotter = RoutePlotterView(
+        tk_root, tk_root, 'Test Carrier', 'Sol', None, cargo_tonnage,
+        on_close=Mock(), on_system_name_changed=Mock(), on_system_selected=Mock(),
+        on_plot_route=on_plot_route,
+    )
+    assert plotter.entry_capacity_used.get() == ''
+
+    plotter.entry_capacity_used.insert(0, '12000 - 500')
+    plotter.set_plot_route_enabled(True)
+    plotter.button_plot_route.invoke()
+
+    assert plotter.entry_capacity_used.get() == '11500'
+    on_plot_route.assert_called_once_with('11500')
 
 
 @pytest.mark.parametrize(('clicked_widget', 'focused_widget', 'expected'), [

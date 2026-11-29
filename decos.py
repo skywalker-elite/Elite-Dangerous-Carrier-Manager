@@ -3,52 +3,75 @@ import threading
 import functools
 from collections import deque
 
-def rate_limited(max_calls: int, period: float):
+def rate_limited(
+    max_calls: int, period: float, *, cache_errors: bool = True, wait_for_in_flight: bool = False,
+):
     """
     Decorator that allows up to max_calls per period (seconds),
     caching and returning the last successful result in between bursts,
     separately for each distinct (args, kwargs) combination.
+
+    Set cache_errors=False to allow retrying a failed call within the period.
+    Set wait_for_in_flight=True to wait on calls with the same arguments.
     """
     state: dict = {}  # maps (args, sorted(kwargs)) -> {'times': deque, 'cache': result, 'last_seen': float}
+    in_flight: set = set()
+    condition = threading.Condition()
 
     def decorator(func):
         @functools.wraps(func)
         def wrapper(*args, **kwargs):
-            now = time.time()
             # build a hashable key for this call
             key = (args, tuple(sorted(kwargs.items())))
+            with condition:
+                if wait_for_in_flight:
+                    condition.wait_for(lambda: key not in in_flight)
+                now = time.time()
 
-            # drop entries for other argument combos not seen in over `period` seconds, so this
-            # cache doesn't grow forever as more distinct arguments are used over a long session
-            stale_keys = [k for k, r in state.items() if k != key and now - r['last_seen'] > period]
-            for k in stale_keys:
-                del state[k]
+                # Drop stale entries while retaining records still being used by a call.
+                stale_keys = [k for k, r in state.items()
+                              if k != key and k not in in_flight and now - r['last_seen'] > period]
+                for k in stale_keys:
+                    del state[k]
 
-            if key not in state:
-                state[key] = {'times': deque(), 'cache': None, 'error': None, 'last_seen': now}
+                if key not in state:
+                    state[key] = {'times': deque(), 'cache': None, 'error': None, 'last_seen': now}
 
-            record = state[key]
-            record['last_seen'] = now
-            times: deque[float] = record['times']
+                record = state[key]
+                record['last_seen'] = now
+                times: deque[float] = record['times']
 
-            # drop timestamps older than our window
-            while times and now - times[0] > period:
-                times.popleft()
+                while times and now - times[0] > period:
+                    times.popleft()
 
-            # if under limit, perform real call and update cache
-            if len(times) < max_calls:
+                if len(times) >= max_calls:
+                    if record['error'] is not None:
+                        raise record['error']
+                    return record['cache']
+
                 times.append(now)
-                try:
-                    record['cache'] = func(*args, **kwargs)
-                except Exception as exc:
-                    record['error'] = exc
-                    raise
-                else:
-                    record['error'] = None
+                if wait_for_in_flight:
+                    in_flight.add(key)
 
-            if record['error'] is not None:
-                raise record['error']
-            return record['cache']
+            try:
+                result = func(*args, **kwargs)
+            except Exception as exc:
+                with condition:
+                    if cache_errors:
+                        record['error'] = exc
+                    elif now in times:
+                        times.remove(now)
+                raise
+            else:
+                with condition:
+                    record['cache'] = result
+                    record['error'] = None
+                return result
+            finally:
+                if wait_for_in_flight:
+                    with condition:
+                        in_flight.remove(key)
+                        condition.notify_all()
         return wrapper
     return decorator
 

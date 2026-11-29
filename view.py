@@ -866,7 +866,7 @@ class RouteView:
         self.popup.destroy()
 
 class RoutePlotterView:
-    def __init__(self, root: tk.Tk, parent: tk.Widget, carrier_name:str, start_system:str, capacity_used:int, cargo_tonnage:int, on_close, on_system_name_changed:Callable[[Literal['start', 'end'], str], None], on_system_selected:Callable[[Literal['start', 'end'], str], None], on_plot_route:Callable[[str], None]):
+    def __init__(self, root: tk.Tk, parent: tk.Widget, carrier_name:str, start_system:str, capacity_used:int|None, cargo_tonnage:int|None, on_close, on_system_name_changed:Callable[[Literal['start', 'end'], str], None], on_system_selected:Callable[[Literal['start', 'end'], str], None], on_plot_route:Callable[[str], None]):
         self.root = root
         self.parent = parent if parent is not None else root
         self.on_close = on_close
@@ -914,11 +914,18 @@ class RoutePlotterView:
         self.label_capacity_used = ttk.Label(self.popup, text='Capacity Used:')
         self.label_capacity_used.grid(row=0, column=4, padx=10, pady=10, sticky='w')
         self.entry_capacity_used = ttk.Entry(self.popup)
-        self.entry_capacity_used.insert(0, str(capacity_used + cargo_tonnage))
+        capacity_explanation = 'Carrier capacity data is unavailable. Enter capacity used in tons.'
+        if capacity_used is not None and cargo_tonnage is not None:
+            total_used = capacity_used + cargo_tonnage
+            self.entry_capacity_used.insert(0, str(total_used))
+            capacity_explanation = (
+                f'Your carrier is using {total_used} tons of capacity '
+                f'({cargo_tonnage} tons of cargo and {capacity_used} tons for everything else).'
+            )
         self.entry_capacity_used.grid(row=0, column=5, padx=10, pady=10, sticky='w')
         self.entry_capacity_used.bind('<FocusOut>', self._calculate_capacity_used)
 
-        self.label_capacity_used_explanation = ttk.Label(self.popup, text=f'Your carrier has a total capacity of {capacity_used + cargo_tonnage} tons (cargo: {cargo_tonnage} tons everything else: {capacity_used} tons).')
+        self.label_capacity_used_explanation = ttk.Label(self.popup, text=capacity_explanation)
         self.label_capacity_used_explanation.grid(row=1, column=0, padx=10, pady=10, sticky='e', columnspan=6)
 
         self.label_spansh_ack = ttk.Label(self.popup, text='Route plotting is powered by Spansh (https://spansh.co.uk).')

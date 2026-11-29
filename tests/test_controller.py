@@ -104,6 +104,12 @@ def test_ui_dispatch_after_window_destruction_is_safe(ctl):
     assert ctl._ui_callbacks.empty()
 
 
+def test_music_change_ignores_incomplete_history(ctl):
+    ctl.music_change('F1', ['FleetCarrier_Managment'])
+
+    ctl.model.get_owned_carrier.assert_not_called()
+
+
 @pytest.mark.parametrize('retry', [True, False])
 def test_journal_update_error_obeys_retry_or_cancel(ctl, retry):
     ctl.model.read_journals.side_effect = OSError('temporarily unavailable')

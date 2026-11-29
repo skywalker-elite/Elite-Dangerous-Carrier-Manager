@@ -13,13 +13,28 @@ from math import isfinite
 from datetime import datetime, timezone, timedelta
 from humanize import naturaltime
 from random import random
-from typing import Callable, Literal, NamedTuple
+from typing import Callable, Literal, NamedTuple, Sequence
 from collections import namedtuple, deque
-from utility import getHMS, getHammerCountdown, getResourcePath, getJournalPath, getRoutePath
+from utility import getHMS, getHammerCountdown, getResourcePath, getJournalPath, getRoutePath, write_route_csv
 from config import PADLOCK, CD, CD_cancel, JUMPLOCK, ladder_systems, AVG_JUMP_CAL_WINDOW, ASSUME_DECCOM_AFTER
 
 _SINGLE_DIGIT_TOKEN = re.compile(r'(?<!\d)(\d)(?!\d)')
 _CARRIER_CALLSIGN_PATTERN = re.compile(r'^[A-Z0-9]{3}-[A-Z0-9]{3}$')
+
+
+def get_route_progress(waypoints: Sequence[str], progress: int, system_name: str | None, *, confirmed_jump: bool = True) -> int:
+    if progress >= len(waypoints) or not isinstance(system_name, str):
+        return progress
+
+    system_name = system_name.strip().casefold()
+    names = [name.strip().casefold() for name in waypoints]
+    if confirmed_jump and system_name == names[progress]:
+        return progress + 1
+
+    # A known location or a detour to a visited system could be an earlier occurrence.
+    if system_name in names[:progress]:
+        return progress
+    return next((index + 1 for index in range(progress, len(names)) if names[index] == system_name), progress)
 
 def format_local_datetime_aligned(dt: datetime) -> str:
     """
@@ -360,27 +375,52 @@ class CarrierModel:
         self.update_carriers(datetime.now(timezone.utc))
 
     def read_routes(self):
-        for carrierID in self.carriers.keys():
-            routePath = getRoutePath(carrierID)
-            if routePath is None:
+        now = datetime.now(timezone.utc)
+        for carrierID, carrier in self.carriers.items():
+            route_path = getRoutePath(carrierID)
+            if route_path is None:
                 continue
-            if os.path.isfile(routePath):
-                df = pd.read_csv(routePath, keep_default_na=False)
-                data = df.values.tolist()
+            try:
+                saved_at = datetime.fromtimestamp(os.path.getmtime(route_path), timezone.utc)
+                route = pd.read_csv(route_path, keep_default_na=False, dtype={'Done': str, 'System Name': str})
+                if (route.empty or not {'Done', 'System Name'}.issubset(route.columns)
+                        or route['System Name'].str.strip().eq('').any()):
+                    raise ValueError('Route CSV is missing waypoints or required columns')
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError) as error:
+                print(f'Could not read saved route {route_path}: {error}')
+                continue
 
-                next_system_index = 0
-                for i, row in enumerate(data):
-                    if row[0] == "":
-                        next_system_index = i
-                        break
+            progress = next((index for index, done in enumerate(route['Done']) if done != '✔'), len(route))
+            caught_up = self._get_route_progress_since_save(route['System Name'].tolist(), progress, carrier, saved_at, now)
+            if caught_up > progress:
+                updated = route.copy()
+                updated.loc[updated.index[:caught_up], 'Done'] = '✔'
+                try:
+                    write_route_csv(route_path, updated)
+                except OSError as error:
+                    print(f'Could not save recovered route progress to {route_path}: {error}')
                 else:
-                    next_system_index = len(data)
+                    route = updated
+                    progress = caught_up
 
-                self.routes[carrierID] = {
-                    'route': df,
-                    'progress': next_system_index,
-                    'length': len(data)
-                }
+            self.routes[carrierID] = {'route': route, 'progress': progress, 'length': len(route)}
+
+    def _get_route_progress_since_save(self, waypoints: list[str], progress: int, carrier: dict, saved_at: datetime, now: datetime) -> int:
+        if progress == len(waypoints):
+            return progress
+
+        jumps = carrier['jumps']
+        arrived = jumps.loc[(jumps['DepartureTime'] > saved_at) & (jumps['DepartureTime'] <= now)]
+        latest_arrival = saved_at
+        for system_name, latest_arrival in arrived.sort_values('DepartureTime')[['SystemName', 'DepartureTime']].itertuples(index=False, name=None):
+            progress = get_route_progress(waypoints, progress, system_name)
+
+        location = carrier['CarrierLocation']
+        if location['timestamp'] is not None and latest_arrival < location['timestamp'] <= now:
+            progress = get_route_progress(waypoints, progress, location['SystemName'], confirmed_jump=False)
+        return progress
 
     def read_journals(self):
         self.journal_reader.read_journals()

@@ -11,7 +11,7 @@ HTTP_CLIENT = httpx.Client(http2=True, timeout=30.0, follow_redirects=True)
 ROUTE_POLL_DELAY_SECONDS = 3
 ROUTE_POLL_MAX_ATTEMPTS = 10
 
-@rate_limited(max_calls=1, period=3600)
+@rate_limited(max_calls=1, period=3600, cache_errors=False, wait_for_in_flight=True)
 def searchSystems(system_name:str) -> list[dict[str, int | str]]:
     """
     Fetch matching Spansh systems with their IDs and names.
@@ -30,7 +30,7 @@ def searchSystems(system_name:str) -> list[dict[str, int | str]]:
         for system in result.get('min_max', [])
     ]
 
-@rate_limited(max_calls=1, period=60)
+@rate_limited(max_calls=1, period=60, wait_for_in_flight=True)
 def plotRoute(source_id:str, destination_id:str, capacity:int, mass:int, capacity_used:int, calculate_starting_fuel:int=1) -> str:
     """
     Plot a route using Spansh API.
