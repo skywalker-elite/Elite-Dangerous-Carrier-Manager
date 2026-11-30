@@ -1394,6 +1394,7 @@ class CarrierController:
             route_view = RouteView(
                 self.view.root, carrier_name, route, lambda: self._close_route_view(carrierID),
                 window_size=self.settings.get('UI', 'route_window_size'),
+                on_waypoint_toggle=lambda row, checked: self._set_route_waypoint_done(carrierID, row, checked),
             )
             self.route_views[carrierID] = route_view
             self.save_window_geometry_on_configure(route_view.popup)
@@ -1737,14 +1738,34 @@ class CarrierController:
         if progress >= len(route):
             return
         next_progress = get_route_progress(route['System Name'].tolist(), progress, self.model.get_current_system(carrierID))
+        self._save_route_progress(carrierID, route_info, next_progress)
+
+    def _set_route_waypoint_done(self, carrierID:int, row:int, checked:bool):
+        route_info = self.model.routes.get(carrierID)
+        if route_info is None or not 0 <= row < route_info['length']:
+            return
+
+        progress = route_info['progress']
+        next_progress = max(progress, row + 1) if checked else min(progress, row)
+        try:
+            self._save_route_progress(carrierID, route_info, next_progress)
+        except OSError as error:
+            self.view.show_message_box_warning('Could not save route progress', str(error))
+            return
+        self.update_tables_fast(datetime.now(timezone.utc))
+
+    def _save_route_progress(self, carrierID:int, route_info:dict, next_progress:int):
+        progress = route_info['progress']
         if next_progress == progress:
             return
 
-        completed = route.index[progress:next_progress]
+        route = route_info['route']
+        changed_rows = route.index[min(progress, next_progress):max(progress, next_progress)]
+        done = next_progress > progress
         updated = route.copy()
-        updated.loc[completed, 'Done'] = '✔'
+        updated.loc[changed_rows, 'Done'] = done
         write_route_csv(getRoutePath(carrierID), updated)
-        route.loc[completed, 'Done'] = '✔'
+        route.loc[changed_rows, 'Done'] = done
         route_info['progress'] = next_progress
         # Resolve the current window here; it may have closed or reopened while queued.
         route_view = self.route_views.get(carrierID)
@@ -1762,8 +1783,8 @@ class CarrierController:
 
         current_system = self.model.get_current_system(carrierID)
         progress = get_route_progress(waypoints if progress_catch_up else waypoints[:1], 0, current_system)
-        df['Done'] = ''
-        df.loc[df.index[:progress], 'Done'] = '✔'
+        df['Done'] = False
+        df.loc[df.index[:progress], 'Done'] = True
         write_route_csv(getRoutePath(carrierID), df)
         self.model.routes[carrierID] = {
             'route': df,
@@ -1832,11 +1853,23 @@ class CarrierController:
             self.auto_set_ladder_route(carrierID)
 
     def button_click_clear_route(self, carrierID:int):
-        if carrierID in self.model.routes:
-            self.model.routes.pop(carrierID)
-        self.route_views[carrierID].set_data(None)
-        os.remove(getRoutePath(carrierID))
-        self.redraw_fast()
+        try:
+            route_path = getRoutePath(carrierID)
+            if route_path is None:
+                raise OSError('Carrier route storage is unavailable')
+            os.remove(route_path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            self.view.show_message_box_warning('Could not clear route', str(error))
+            return
+
+        self._cancel_route_requests(carrierID)
+        self.model.routes.pop(carrierID, None)
+        route_view = self.route_views.get(carrierID)
+        if route_view is not None:
+            route_view.set_data(None)
+        self.update_tables_fast(datetime.now(timezone.utc))
 
     def music_change(self, fid:str, music_tracks:list[str]) -> None:
         if len(music_tracks) < 3:
@@ -1851,15 +1884,16 @@ class CarrierController:
             # print(f'No route found for carrierID: {carrierID}')
             return
 
-        if route['progress'] == route['length']:
+        progress = route['progress']
+        if progress == route['length']:
             # print(f'Route for carrierID: {carrierID} is already complete.')
             return
 
-        if route['route'].at[route['progress'], 'Done'] == "✔":
+        if route['route'].at[progress, 'Done']:
             # print(f'Current step for carrierID: {carrierID} is already marked as done.')
             return
 
-        system = route['route'].at[route['progress'], 'System Name']
+        system = route['route'].at[progress, 'System Name']
         # print(f'Copying system name to clipboard for {self.model.get_name(carrierID)}, system: {system}')
         
         self.copy_to_clipboard(system)

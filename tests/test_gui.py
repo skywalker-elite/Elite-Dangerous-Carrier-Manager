@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from tkinter import ttk
 import tkinter.font as tkfont
 
+import pandas as pd
 import pytest
 
 import controller as module
@@ -125,6 +126,46 @@ def test_main_and_route_save_size_and_position(tk_root, tmp_path, monkeypatch):
     saved = module.Settings()
     assert saved.get('UI', 'window_size') == '1000x460+90+100'
     assert saved.get('UI', 'route_window_size') == '960x520+160+180'
+
+
+def test_route_checkboxes_update_and_save_waypoint_progress(tk_root, tmp_path, monkeypatch):
+    ctl, _ = build_app(tk_root, tmp_path, monkeypatch)
+    ctl.settings = module.Settings()
+    ctl.route_views = {}
+    monkeypatch.setattr(ctl, 'get_selected_row', Mock(return_value=0))
+    tk_root.deiconify()
+    ctl.button_click_open_route()
+    sheet = ctl.route_views[1].sheet_route
+    ctl._store_imported_route(1, pd.DataFrame({'System Name': ['Sol', 'Achenar', 'Cubeo', 'Sirius']}))
+    tk_root.update()
+    route_file = utility.getRoutePath(1)
+
+    def click_waypoint(row):
+        canvas = sheet.MT
+        y = canvas.row_positions[row] + 5
+        canvas.event_generate('<ButtonPress-1>', x=5, y=y)
+        canvas.event_generate('<ButtonRelease-1>', x=5, y=y)
+        tk_root.update()
+
+    for row, progress, expected in (
+        (2, 3, [True, True, True, False]),
+        (1, 1, [True, False, False, False]),
+    ):
+        click_waypoint(row)
+        route_info = ctl.model.routes[1]
+        assert route_info['progress'] == progress
+        assert route_info['route']['Done'].tolist() == expected
+        assert [row[0] for row in sheet.get_sheet_data()] == expected
+        assert pd.read_csv(route_file)['Done'].tolist() == expected
+
+    warning = Mock()
+    monkeypatch.setattr(ctl.view, 'show_message_box_warning', warning)
+    monkeypatch.setattr(module, 'write_route_csv', Mock(side_effect=OSError('write interrupted')))
+    click_waypoint(3)
+    warning.assert_called_once_with('Could not save route progress', 'write interrupted')
+    assert ctl.model.routes[1]['progress'] == 1
+    assert [row[0] for row in sheet.get_sheet_data()] == [True, False, False, False]
+    assert pd.read_csv(route_file)['Done'].tolist() == [True, False, False, False]
 
 
 @pytest.fixture

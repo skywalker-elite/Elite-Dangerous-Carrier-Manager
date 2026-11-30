@@ -33,7 +33,7 @@ def test_corrupt_saved_route_does_not_prevent_startup(tmp_path, contents):
 
 def test_restart_replays_departed_jumps_in_order_and_leaves_future_jump_pending(tmp_path, monkeypatch):
     freeze_clock(monkeypatch)
-    route_file = save_route(['Sol', 'Achenar', 'Sol', 'Cubeo'], ['✔', '', '', ''],
+    route_file = save_route(['Sol', 'Achenar', 'Sol', 'Cubeo'], [True, False, False, False],
                             pd.Timestamp(stamp(-3600)).timestamp())
     records = sample_events()
     records[4]['timestamp'] = stamp(-3900)
@@ -46,12 +46,12 @@ def test_restart_replays_departed_jumps_in_order_and_leaves_future_jump_pending(
     model = make_model(tmp_path, records)
 
     assert model.routes[1]['progress'] == 3
-    assert pd.read_csv(route_file, keep_default_na=False)['Done'].tolist() == ['✔', '✔', '✔', '']
+    assert pd.read_csv(route_file, keep_default_na=False)['Done'].tolist() == [True, True, True, False]
 
 
 def test_restart_uses_new_location_without_jumping_to_earlier_visited_duplicate(tmp_path, monkeypatch):
     freeze_clock(monkeypatch)
-    route_file = save_route(['Sol', 'Achenar', 'Sol', 'Cubeo'], ['✔', '', '', ''],
+    route_file = save_route(['Sol', 'Achenar', 'Sol', 'Cubeo'], [True, False, False, False],
                             pd.Timestamp(stamp(-3600)).timestamp())
     records = sample_events()
 
@@ -61,12 +61,12 @@ def test_restart_uses_new_location_without_jumping_to_earlier_visited_duplicate(
     records.append(event('CarrierLocation', -10, CarrierID=1, StarSystem='Cubeo', BodyID=0))
     model = make_model(tmp_path, records)
     assert model.routes[1]['progress'] == 4
-    assert pd.read_csv(route_file, keep_default_na=False)['Done'].tolist() == ['✔'] * 4
+    assert pd.read_csv(route_file, keep_default_na=False)['Done'].tolist() == [True] * 4
 
 
 def test_failed_progress_save_retains_old_file_and_can_be_retried(tmp_path, monkeypatch):
     route_file = Path(getRoutePath(1))
-    route = pd.DataFrame({'Done': ['✔', '', ''], 'System Name': ['Sol', 'Achenar', 'Cubeo']})
+    route = pd.DataFrame({'Done': [True, False, False], 'System Name': ['Sol', 'Achenar', 'Cubeo']})
     route.to_csv(route_file, index=False)
     old_contents = route_file.read_bytes()
     route_info = {'route': route, 'progress': 1, 'length': 3}
@@ -87,13 +87,13 @@ def test_failed_progress_save_retains_old_file_and_can_be_retried(tmp_path, monk
     assert route_file.read_bytes() == old_contents
     assert list(route_file.parent.iterdir()) == [route_file]
     assert route_info['progress'] == 1
-    assert route['Done'].tolist() == ['✔', '', '']
+    assert route['Done'].tolist() == [True, False, False]
     view.set_data.assert_not_called()
 
     controller._update_route_after_jump(1)
 
     assert route_info['progress'] == 3
-    assert pd.read_csv(route_file)['Done'].tolist() == ['✔', '✔', '✔']
+    assert pd.read_csv(route_file)['Done'].tolist() == [True, True, True]
     view.set_data.assert_called_once()
 
 

@@ -7,6 +7,7 @@ from typing import Literal, NamedTuple, Callable, TYPE_CHECKING
 import tkinter.font as tkfont
 if TYPE_CHECKING:
     import pandas as pd
+    from tksheet import EventDataDict
 from popups import show_message_box_info, show_message_box_warning, show_message_box_info_no_topmost, show_non_blocking_info, show_message_box_askyesno, show_message_box_askretrycancel, show_indeterminate_progress_bar, center_window_relative_to_parent, apply_theme_to_titlebar, show_message_box_info_checkbox, show_message_box_warning_checkbox, show_dropdown_popup
 from idlelib.tooltip import Hovertip
 from config import WINDOW_SIZE_TIMER, font_sizes, TOOLTIP_HOVER_DELAY, TOOLTIP_BACKGROUND, TOOLTIP_FOREGROUND, WINDOW_SIZE
@@ -786,9 +787,13 @@ class TradeHistoryView:
         self.popup.focus_set()
 
 class RouteView:
-    def __init__(self, root: tk.Tk, carrier_name:str, data, on_close, window_size:str=WINDOW_SIZE):
+    def __init__(
+        self, root: tk.Tk, carrier_name:str, data, on_close, window_size:str=WINDOW_SIZE,
+        *, on_waypoint_toggle:Callable[[int, bool], None],
+    ):
         self.root = root
         self.on_close = on_close
+        self.on_waypoint_toggle = on_waypoint_toggle
 
         self.popup = tk.Toplevel(root)
         self.popup.geometry(window_size)
@@ -807,9 +812,9 @@ class RouteView:
             'Fuel Left', 'Tritium in Market', 'Fuel Used', 'Icy Ring', 'Restock?', 'Restock Amount'
         ])
         self.sheet_route['A'].align('center')
+        self.sheet_route['A'].checkbox(edit_data=False, check_function=self._on_waypoint_checkbox)
         self.sheet_route['C:H'].align('right')
         self.sheet_route['K'].align('right')
-        self.set_data(data)
 
         self.sheet_route.grid(row=0, column=0, columnspan=3, sticky='nswe')
         self.popup.grid_rowconfigure(0, weight=2)
@@ -851,6 +856,12 @@ class RouteView:
         self.button_clear_route.pack(side='left', anchor='w')
 
         self.popup.focus_set()
+
+    def _on_waypoint_checkbox(self, event: EventDataDict) -> None:
+        # Keep the saved value visible until the controller commits the progress change.
+        ((row, column), previous), = event.cells.table.items()
+        self.sheet_route.set_cell_data(row, column, previous, redraw=False)
+        self.on_waypoint_toggle(row, event.value)
 
     def set_data(self, data: pd.DataFrame|None, hide_extra_columns=False):
         rows = None

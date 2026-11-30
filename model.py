@@ -382,7 +382,7 @@ class CarrierModel:
                 continue
             try:
                 saved_at = datetime.fromtimestamp(os.path.getmtime(route_path), timezone.utc)
-                route = pd.read_csv(route_path, keep_default_na=False, dtype={'Done': str, 'System Name': str})
+                route = pd.read_csv(route_path, keep_default_na=False, dtype={'Done': bool, 'System Name': str})
                 if (route.empty or not {'Done', 'System Name'}.issubset(route.columns)
                         or route['System Name'].str.strip().eq('').any()):
                     raise ValueError('Route CSV is missing waypoints or required columns')
@@ -392,11 +392,11 @@ class CarrierModel:
                 print(f'Could not read saved route {route_path}: {error}')
                 continue
 
-            progress = next((index for index, done in enumerate(route['Done']) if done != '✔'), len(route))
+            progress = next((index for index, done in enumerate(route['Done']) if not done), len(route))
             caught_up = self._get_route_progress_since_save(route['System Name'].tolist(), progress, carrier, saved_at, now)
             if caught_up > progress:
                 updated = route.copy()
-                updated.loc[updated.index[:caught_up], 'Done'] = '✔'
+                updated.loc[updated.index[:caught_up], 'Done'] = True
                 try:
                     write_route_csv(route_path, updated)
                 except OSError as error:
@@ -725,11 +725,14 @@ class CarrierModel:
     def process_music_tracks(self, music_tracks, first_read:bool=True):
         fids = set()
         for music_track in music_tracks:
+            track_name = music_track.get('MusicTrack')
+            if not isinstance(track_name, str) or not track_name.strip():
+                continue
             fid = music_track['FID']
             fids.add(fid)
             if fid not in self.cmdr_music:
                 self.cmdr_music[fid] = deque(maxlen=self._music_tracking_len)
-            self.cmdr_music[fid].append(music_track['MusicTrack'])
+            self.cmdr_music[fid].append(track_name)
         if not first_read and fids:
             for fid in fids:
                 self._callback_music_change(fid, list(self.cmdr_music[fid]))

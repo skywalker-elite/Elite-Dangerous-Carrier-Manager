@@ -96,7 +96,7 @@ def getRoute(route_id:str) -> pd.DataFrame:
             restock = "Yes"
             restock_amount = str(jump['restock_amount'])
         res.append([
-            "", 
+            False,
             jump['name'],
             len(jumps)-i,
             round(jump['distance'], 2),
