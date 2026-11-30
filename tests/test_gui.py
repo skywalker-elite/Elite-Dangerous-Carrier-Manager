@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from tkinter import ttk
 import tkinter.font as tkfont
 
+import pandas as pd
 import pytest
 
 import controller as module
@@ -12,7 +13,7 @@ import utility
 from config import font_sizes
 from controller import CarrierController
 from model import CarrierModel
-from view import CarrierView
+from view import CarrierView, RoutePlotterView
 from tests.journal_helpers import (
     NOW, append_events, event, freeze_clock, sample_events, write_journal,
 )
@@ -88,6 +89,185 @@ def test_active_journal_tab_can_be_shown_and_hidden(tk_root):
         assert view.tab_controller.tab(view.tab_active_journals, 'state') == ('normal' if shown else 'hidden')
 
 
+def test_main_and_route_save_size_and_position(tk_root, tmp_path, monkeypatch):
+    ctl, _ = build_app(tk_root, tmp_path, monkeypatch)
+    ctl.settings = module.Settings()
+    ctl.route_views = {}
+    ctl.route_plotter_views = {}
+    ctl._route_import_progress_windows = {}
+    monkeypatch.setattr(ctl, 'get_selected_row', Mock(return_value=0))
+    monkeypatch.setattr(
+        CarrierController, '_on_configure',
+        module.debounce(0)(CarrierController._on_configure.__wrapped__),
+    )
+    tk_root.deiconify()
+    ctl.save_window_geometry_on_configure()
+    ctl.button_click_open_route()
+    tk_root.update()
+    route_view = ctl.route_views[1]
+
+    route_view.popup.geometry('960x520+110+130')
+    tk_root.update()
+    assert module.Settings().get('UI', 'route_window_size') == '960x520+110+130'
+    route_view.popup.geometry('+160+180')
+    tk_root.update()
+    assert module.Settings().get('UI', 'route_window_size') == '960x520+160+180'
+    route_view.close()
+
+    ctl.button_click_open_route()
+    tk_root.update()
+    popup = ctl.route_views[1].popup
+    assert popup.geometry() == '960x520+160+180'
+
+    tk_root.geometry('1000x460+50+70')
+    tk_root.update()
+    tk_root.geometry('+90+100')
+    tk_root.update()
+    saved = module.Settings()
+    assert saved.get('UI', 'window_size') == '1000x460+90+100'
+    assert saved.get('UI', 'route_window_size') == '960x520+160+180'
+
+
+def test_route_checkboxes_update_and_save_waypoint_progress(tk_root, tmp_path, monkeypatch):
+    ctl, _ = build_app(tk_root, tmp_path, monkeypatch)
+    ctl.settings = module.Settings()
+    ctl.route_views = {}
+    monkeypatch.setattr(ctl, 'get_selected_row', Mock(return_value=0))
+    tk_root.deiconify()
+    ctl.button_click_open_route()
+    sheet = ctl.route_views[1].sheet_route
+    ctl._store_imported_route(1, pd.DataFrame({'System Name': ['Sol', 'Achenar', 'Cubeo', 'Sirius']}))
+    tk_root.update()
+    route_file = utility.getRoutePath(1)
+
+    def click_waypoint(row):
+        canvas = sheet.MT
+        y = canvas.row_positions[row] + 5
+        canvas.event_generate('<ButtonPress-1>', x=5, y=y)
+        canvas.event_generate('<ButtonRelease-1>', x=5, y=y)
+        tk_root.update()
+
+    for row, progress, expected in (
+        (2, 3, [True, True, True, False]),
+        (1, 1, [True, False, False, False]),
+    ):
+        click_waypoint(row)
+        route_info = ctl.model.routes[1]
+        assert route_info['progress'] == progress
+        assert route_info['route']['Done'].tolist() == expected
+        assert [row[0] for row in sheet.get_sheet_data()] == expected
+        assert pd.read_csv(route_file)['Done'].tolist() == expected
+
+    warning = Mock()
+    monkeypatch.setattr(ctl.view, 'show_message_box_warning', warning)
+    monkeypatch.setattr(module, 'write_route_csv', Mock(side_effect=OSError('write interrupted')))
+    click_waypoint(3)
+    warning.assert_called_once_with('Could not save route progress', 'write interrupted')
+    assert ctl.model.routes[1]['progress'] == 1
+    assert [row[0] for row in sheet.get_sheet_data()] == [True, False, False, False]
+    assert pd.read_csv(route_file)['Done'].tolist() == [True, False, False, False]
+
+
+@pytest.fixture
+def route_plotter(tk_root):
+    tk_root.deiconify()
+    plotter = RoutePlotterView(
+        tk_root, tk_root, 'Test Carrier', 'Sol', 12000, 500,
+        on_close=Mock(), on_system_name_changed=Mock(), on_system_selected=Mock(),
+        on_plot_route=Mock(),
+    )
+    tk_root.update()
+    return plotter
+
+
+@pytest.mark.parametrize('field', ['start', 'end'])
+def test_route_plotter_tracks_paste_and_preserves_selections_on_cursor_keys(tk_root, route_plotter, field):
+    combo = getattr(route_plotter, f'cbox_{field}_system')
+    combo.focus_force()
+    tk_root.update()
+    route_plotter.select_system(field, 'Sirius')
+    combo.event_generate('<KeyRelease-Left>')
+    route_plotter.on_system_selected.assert_called_once_with(field, 'Sirius')
+    route_plotter.on_system_name_changed.assert_not_called()
+
+    # Exercise Tk's paste binding without touching the system clipboard.
+    combo.tk.eval('proc ::tk::GetSelection {widget selection} {return Alioth}')
+    combo.selection_range(0, 'end')
+    combo.event_generate('<<Paste>>')
+    assert combo.get() == 'Alioth'
+    route_plotter.on_system_name_changed.assert_called_with(field, 'Alioth')
+
+
+@pytest.mark.parametrize(('capacity', 'expected', 'submit'), [
+    ('12000+500', '12500', False),
+    ('12000 - 500 + 25', '11525', False),
+    ('25 - 50', '-25', False),
+    ('12000', '12000', False),
+    ('12000 +', '12000 +', False),
+    ('12000 * 2', '12000 * 2', False),
+    ('12 000 + 500', '12 000 + 500', False),
+    ('12000 - 500', '11500', True),
+])
+def test_route_plotter_calculates_capacity_used(tk_root, route_plotter, capacity, expected, submit):
+    entry = route_plotter.entry_capacity_used
+    entry.focus_force()
+    tk_root.update()
+    assert tk_root.focus_get() == entry
+    entry.delete(0, 'end')
+    entry.insert(0, capacity)
+    assert entry.get() == capacity
+
+    if submit:
+        route_plotter.set_plot_route_enabled(True)
+        route_plotter.button_plot_route.invoke()
+        route_plotter.on_plot_route.assert_called_once_with(expected)
+    else:
+        route_plotter.cbox_end_system.focus_force()
+        tk_root.update()
+        route_plotter.on_plot_route.assert_not_called()
+
+    assert entry.get() == expected
+
+
+@pytest.mark.parametrize('cargo_tonnage', [None, 500])
+def test_route_plotter_accepts_manual_capacity_when_stats_are_unavailable(tk_root, cargo_tonnage):
+    on_plot_route = Mock()
+    plotter = RoutePlotterView(
+        tk_root, tk_root, 'Test Carrier', 'Sol', None, cargo_tonnage,
+        on_close=Mock(), on_system_name_changed=Mock(), on_system_selected=Mock(),
+        on_plot_route=on_plot_route,
+    )
+    assert plotter.entry_capacity_used.get() == ''
+
+    plotter.entry_capacity_used.insert(0, '12000 - 500')
+    plotter.set_plot_route_enabled(True)
+    plotter.button_plot_route.invoke()
+
+    assert plotter.entry_capacity_used.get() == '11500'
+    on_plot_route.assert_called_once_with('11500')
+
+
+@pytest.mark.parametrize(('clicked_widget', 'focused_widget', 'expected'), [
+    ('popup', 'popup', '11500'),
+    ('label_capacity_used', 'popup', '11500'),
+    ('entry_capacity_used', 'entry_capacity_used', '12000 - 500'),
+])
+def test_route_plotter_handles_capacity_clicks(tk_root, route_plotter, clicked_widget, focused_widget, expected):
+    entry = route_plotter.entry_capacity_used
+    entry.focus_force()
+    tk_root.update()
+    assert tk_root.focus_get() == entry
+    entry.delete(0, 'end')
+    entry.insert(0, '12000 - 500')
+
+    getattr(route_plotter, clicked_widget).event_generate('<Button-1>', x=1, y=1)
+    tk_root.update()
+
+    assert tk_root.focus_get() == getattr(route_plotter, focused_widget)
+    assert entry.get() == expected
+    route_plotter.on_plot_route.assert_not_called()
+
+
 @pytest.fixture
 def timer_app(tk_root, monkeypatch):
     """Real timer UI and bindings with background work and external I/O isolated."""
@@ -103,7 +283,7 @@ def timer_app(tk_root, monkeypatch):
     monkeypatch.setattr(module, 'threading', SimpleNamespace(Thread=Mock()))
     for name in ('load_settings', 'update_journals', 'check_time_skew', 'set_current_version',
                  'redraw_fast', 'redraw_slow', 'load_notes', 'check_app_update',
-                 'on_sign_in', 'on_sign_out', 'save_window_size_on_resize'):
+                 'on_sign_in', 'on_sign_out', 'save_window_geometry_on_configure'):
         monkeypatch.setattr(CarrierController, name, Mock())
     browser = Mock()
     monkeypatch.setattr(module, 'open_new_tab', browser)
