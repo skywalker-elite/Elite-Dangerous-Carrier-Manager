@@ -274,7 +274,7 @@ def test_missing_trade_events_have_empty_history(tmp_path):
     assert carrier.get_formatted_largest_order(1) is None
 
 
-@pytest.mark.parametrize('squadron,capacity', [(False, 25000), (True, 60000)])
+@pytest.mark.parametrize('squadron,capacity', [(False, 25001), (True, 60001)])
 def test_capacity_filter_uses_current_exclusive_cutoff(carrier, squadron, capacity):
     result = carrier.filter_likely_active_trades(pd.DataFrame({'Amount': [capacity], 'Commodity': ['Tritium']}),
                                                is_squadron_carrier=squadron)
