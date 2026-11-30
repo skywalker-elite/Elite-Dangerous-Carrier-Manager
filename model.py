@@ -1413,7 +1413,7 @@ class CarrierModel:
         total_tonnage = 0
         for i in range(len(result)):
             total_tonnage += result.iloc[i]['Amount']
-            if total_tonnage >= (60000 if is_squadron_carrier else 25000):
+            if total_tonnage > (60000 if is_squadron_carrier else 25000):
                 result = result.iloc[:i]
                 break
         return result
