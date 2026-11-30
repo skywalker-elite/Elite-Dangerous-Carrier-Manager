@@ -244,14 +244,16 @@ def getRoutePath(carrierID:int) -> str|None:
     else:
         return os.path.join(settings_dir, 'routes', f'route_{carrierID}.csv')
 
-def write_route_csv(route_path: str | None, route: 'DataFrame') -> None:
+def write_route_csv(route_path: str | Path | None, route: 'DataFrame') -> None:
     if route_path is None:
         raise OSError('Carrier route storage is unavailable')
 
+    route_dir = Path(route_path).parent
+    route_dir.mkdir(parents=True, exist_ok=True)
     temporary_path = None
     try:
         with NamedTemporaryFile(
-            mode='w', encoding='utf-8', newline='', dir=Path(route_path).parent,
+            mode='w', encoding='utf-8', newline='', dir=route_dir,
             suffix='.tmp', delete=False,
         ) as temporary:
             temporary_path = Path(temporary.name)

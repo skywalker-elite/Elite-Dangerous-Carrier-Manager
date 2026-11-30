@@ -10,12 +10,12 @@ import pytest
 
 from controller import CarrierController
 from tests.journal_helpers import NOW, append_events, event, freeze_clock, make_model, sample_events, stamp
-from utility import getRoutePath
+from utility import getRoutePath, write_route_csv
 
 
 def save_route(systems, done, saved_at):
     route_path = Path(getRoutePath(1))
-    pd.DataFrame({'Done': done, 'System Name': systems}).to_csv(route_path, index=False)
+    write_route_csv(route_path, pd.DataFrame({'Done': done, 'System Name': systems}))
     os.utime(route_path, (saved_at, saved_at))
     return route_path
 
@@ -23,6 +23,7 @@ def save_route(systems, done, saved_at):
 @pytest.mark.parametrize('contents', ['', 'Done,Unrecognized\n,Sol\n', 'Done,System Name\n,\n'])
 def test_corrupt_saved_route_does_not_prevent_startup(tmp_path, contents):
     route_path = Path(getRoutePath(1))
+    route_path.parent.mkdir(parents=True, exist_ok=True)
     route_path.write_text(contents, encoding='utf-8')
 
     model = make_model(tmp_path)
@@ -100,7 +101,7 @@ def test_live_route_progress_after_sleeping_through_cooldown(tmp_path, monkeypat
 def test_failed_progress_save_retains_old_file_and_can_be_retried(tmp_path, monkeypatch):
     route_file = Path(getRoutePath(1))
     route = pd.DataFrame({'Done': [True, False, False], 'System Name': ['Sol', 'Achenar', 'Cubeo']})
-    route.to_csv(route_file, index=False)
+    write_route_csv(route_file, route)
     old_contents = route_file.read_bytes()
     route_info = {'route': route, 'progress': 1, 'length': 3}
     controller = CarrierController.__new__(CarrierController)

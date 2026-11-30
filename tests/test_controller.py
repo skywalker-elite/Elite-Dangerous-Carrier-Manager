@@ -13,7 +13,7 @@ import controller as module
 from controller import CarrierController, JournalEventHandler
 from config import SAVE_CACHE_INTERVAL, UPDATE_INTERVAL
 from tests.journal_helpers import append_events, event, sample_events, write_journal
-from utility import getRoutePath
+from utility import getRoutePath, write_route_csv
 
 
 class Scheduler:
@@ -171,7 +171,7 @@ def test_reload_restores_music_history_and_copies_next_waypoint(ctl, tmp_path):
         event('Music', 1, MusicTrack='FleetCarrier_Managment'),
         event('Music', 1, MusicTrack='Starport'),
     ])
-    pd.DataFrame({'Done': [True, False], 'System Name': ['Sol', 'Achenar']}).to_csv(getRoutePath(1), index=False)
+    write_route_csv(getRoutePath(1), pd.DataFrame({'Done': [True, False], 'System Name': ['Sol', 'Achenar']}))
     ctl.model = SimpleNamespace(journal_paths=[str(tmp_path)], dropout=False, droplist=None)
     ctl.apply_settings_to_model = Mock()
     copied = Queue()
