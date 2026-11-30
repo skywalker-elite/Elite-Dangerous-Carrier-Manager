@@ -4,18 +4,17 @@ import sys
 import threading
 import time
 from queue import Empty, Queue
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Any, Callable, Literal, TYPE_CHECKING
 from realtime import PostgresChangesPayload, AsyncRealtimeClient, RealtimeSubscribeStates
 import pyperclip
 import re
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 from webbrowser import open_new_tab
-# from winotify import Notification TODO: for notification without popup
 from datetime import datetime, timezone, timedelta, date
 from os import makedirs, path, remove
 from shutil import copyfile
-from tkinter import TclError, Tk, filedialog
+from tkinter import TclError, Tk, Toplevel, filedialog
 import traceback
 import tomlkit
 import pickle
@@ -31,18 +30,21 @@ from humanize import naturaltime, ordinal
 from concurrent.futures import ThreadPoolExecutor
 from numpy import datetime64
 from auth import AuthHandler
+from route_parser import getRoute, plotRoute, searchSystems
 from settings import Settings, SettingsValidationError
-from model import CarrierModel
-from view import CarrierView, TradePostView, ManualTimerView, MenuOption, TradeHistoryView
-from station_parser import EDSMError, getStations
-from utility import getHammerCountdown, checkTimerFormat, getHumanizedExpectedJumpTimer, getTimerStatDescription, getCurrentVersion, getLatestVersion, getPrereleaseUpdateVersion, getResourcePath, isOnPrerelease, isUpdateAvailable, getSettingsPath, getSettingsDefaultPath, getSettingsDir, getAppDir, getCachePath, open_file, getInfoHash, getExpectedJumpTimer, getCruiseStatus, getNotesPath
+from model import CarrierModel, get_route_progress
+from view import CarrierView, TradePostView, ManualTimerView, MenuOption, TradeHistoryView, RouteView, RoutePlotterView
+from station_parser import EDSMError, SpanshError, getStations
+from utility import getHammerCountdown, checkTimerFormat, getHumanizedExpectedJumpTimer, getRoutePath, getTimerStatDescription, getCurrentVersion, getLatestVersion, getPrereleaseUpdateVersion, getResourcePath, isOnPrerelease, isUpdateAvailable, getSettingsPath, getSettingsDefaultPath, getSettingsDir, getAppDir, getCachePath, open_file, getInfoHash, getExpectedJumpTimer, getCruiseStatus, getNotesPath, write_route_csv
 from decos import debounce
 from discord_handler import DiscordWebhookHandler
 from time_checker import TimeChecker
-from config import PLOT_WARN, UPDATE_INTERVAL, UPDATE_INTERVAL_TIMER_STATS, REDRAW_INTERVAL_FAST, REDRAW_INTERVAL_SLOW, REMIND_INTERVAL, PLOT_REMIND, SAVE_CACHE_INTERVAL, ladder_systems, SUPABASE_URL, SUPABASE_KEY, TIME_SKEW_WARN_CD, TIME_SKEW_CHECK_CD
+from config import PLOT_WARN, UPDATE_INTERVAL, UPDATE_INTERVAL_TIMER_STATS, REDRAW_INTERVAL_FAST, REDRAW_INTERVAL_SLOW, REMIND_INTERVAL, PLOT_REMIND, SAVE_CACHE_INTERVAL, ladder_systems, SUPABASE_URL, SUPABASE_KEY, TIME_SKEW_WARN_CD, TIME_SKEW_CHECK_CD, ladder_route_up, ladder_route_down
 
 if TYPE_CHECKING: 
     import tksheet
+
+AUTOCOMPLETE_DEBOUNCE_MS = 250
 
 class JournalEventHandler(FileSystemEventHandler):
     def __init__(self, controller: 'CarrierController'):
@@ -82,9 +84,11 @@ class CarrierController:
         }
         self.view = CarrierView(root, menu_options=menu_options)
         self.model.register_status_change_callback(self.status_change)
+        self.model.register_music_change_callback(self.music_change)
         self.load_settings(getSettingsPath())
         self.timer_desp, self.report_text = getHumanizedExpectedJumpTimer()
 
+        self.view.button_open_route.configure(command=self.button_click_open_route)
         self.view.button_get_hammer.configure(command=self.button_click_hammer)
         self.view.button_post_trade.configure(command=self.button_click_post_trade)
         self.view.button_manual_timer.configure(command=self.button_click_manual_timer)
@@ -127,6 +131,14 @@ class CarrierController:
         self.view.button_report_timer_history.configure(command=self.button_click_report_timer_history)
         self.view.button_timer_contributions.configure(command=self.button_click_timer_contributions)
         self.view.button_delete_account.configure(command=self.button_click_delete_account)
+        self.route_views: dict[int, RouteView] = {}
+        self.route_plotter_views: dict[int, RoutePlotterView] = {}
+        self._route_plotter_autocomplete_request_ids: dict[tuple[int, str], int] = {}
+        self._route_plotter_autocomplete_after_ids: dict[tuple[int, str], str] = {}
+        self._route_plotter_system_search_results: dict[tuple[int, str], dict[str, dict[str, int | str]]] = {}
+        self._route_plotter_selected_systems: dict[tuple[int, str], dict[str, int | str]] = {}
+        self._route_plotter_plotting: dict[int, object] = {}
+        self._route_import_progress_windows: dict[int, tuple[object, Any, Any]] = {}
 
         # initial load
         self.update_journals()
@@ -158,6 +170,8 @@ class CarrierController:
 
         self.load_notes()
 
+        # self.auto_set_ladder_route_all()
+
         if not self.model.dropout and not self.no_cache:
             self._start_cache_save_loop()
 
@@ -169,7 +183,7 @@ class CarrierController:
         self.auth_handler.register_auth_event_callback('SIGNED_IN', lambda: self._queue_ui_callback(self.on_sign_in))
         self.auth_handler.register_auth_event_callback('SIGNED_OUT', lambda: self._queue_ui_callback(self.on_sign_out))
 
-        self.save_window_size_on_resize()
+        self.save_window_geometry_on_configure()
 
     def _schedule_journal_update(self):
         self._queue_ui_callback(self._schedule_journal_update_on_ui)
@@ -350,6 +364,7 @@ class CarrierController:
         elif status_new == 'cool_down':
             # jump completed
             # print(f'{self.model.get_name(carrierID)} ({self.model.get_callsign(carrierID)}) has arrived at {self.model.get_current_system(carrierID)} body {self.model.get_current_body(carrierID)}')
+            self._queue_ui_callback(self._update_route_after_jump, carrierID)
             if notification_settings.get('jump_completed'):
                 self._queue_ui_callback(self.view.show_non_blocking_info, 'Jump completed', f'{self.model.get_name(carrierID)} ({self.model.get_callsign(carrierID)}) has arrived at {self.model.get_current_system(carrierID, use_custom_name=True)} body {self.model.get_current_body(carrierID)}')
             if notification_settings.get('jump_completed_sound'):
@@ -389,6 +404,13 @@ class CarrierController:
                         current_system=self.model.get_current_system(carrierID, use_custom_name=True), current_body=self.model.get_current_body(carrierID),
                         other_system=None, other_body=None,
                         timestamp=self.model.get_cooldown_cancel_hammer_countdown(carrierID), ping=notification_settings.get('jump_cancelled_discord_public_ping'))
+        elif status_new == 'idle' and status_old == 'jumping':
+            # A suspended app can miss the entire cooldown of a jump or a cancellation.
+            carrier = self.model.get_carriers()[carrierID]
+            departure = carrier['latest_depart']
+            cancellation = carrier['last_cancel']
+            if departure is not None and (cancellation is None or departure > cancellation['timestamp']):
+                self._queue_ui_callback(self._update_route_after_jump, carrierID)
         elif status_new == 'idle' and status_old in ['cool_down', 'cool_down_cancel']:
             # cool down complete
             # print(f'{self.model.get_name(carrierID)} ({self.model.get_callsign(carrierID)}) has finished cool down and is ready to jump')
@@ -683,7 +705,8 @@ class CarrierController:
             total = f'Total\n{len(data):,} orders\n{data["Amount"].apply(lambda x: int(x.replace(",", ""))).sum():,} tons\n{sum(int(row[3].replace(",", "")) * int(row[5].replace(",", "")) for row in data.values.tolist()):,} cr value'
             loads = f'Loads\n{len(data_loads):,} orders\n{data_loads["Amount"].apply(lambda x: int(x.replace(",", ""))).sum():,} tons\n{sum(int(row[3].replace(",", "")) * int(row[5].replace(",", "")) for row in data_loads.values.tolist()):,} cr value'
             unloads = f'Unloads\n{len(data_unloads):,} orders\n{data_unloads["Amount"].apply(lambda x: int(x.replace(",", ""))).sum():,} tons\n{sum(int(row[3].replace(",", "")) * int(row[5].replace(",", "")) for row in data_unloads.values.tolist()):,} cr value'
-            trade_history_view = TradeHistoryView(self.view.root, data=data.values.tolist(), total=total, loads=loads, unloads=unloads, carrier_name=carrier_name, window_size=self.settings.get('UI', 'window_size'))
+            window_size = re.split(r'[+-]', self.settings.get('UI', 'window_size'), maxsplit=1)[0]
+            trade_history_view = TradeHistoryView(self.view.root, data=data.values.tolist(), total=total, loads=loads, unloads=unloads, carrier_name=carrier_name, window_size=window_size)
             trade_history_view.button_export_csv.configure(command=lambda: self.save_df_as_csv(data, file_name=f'trade_history_{carrier_name}.csv'))
 
     def save_df_as_csv(self, data: pd.DataFrame, file_name: str=None):
@@ -774,7 +797,7 @@ class CarrierController:
         post_string = s.safe_substitute(carrier_callsign=carrier_callsign, trit_amount=trit_amount)
         return post_string
 
-    def copy_to_clipboard(self, text: str, success_title: str|None, success_message: str|None, on_success: Callable[[], None]|None=None):
+    def copy_to_clipboard(self, text: str, success_title: str|None=None, success_message: str|None=None, on_success: Callable[[], None]|None=None):
         try:
             pyperclip.copy(text)
         except pyperclip.PyperclipException as e:
@@ -1151,6 +1174,7 @@ class CarrierController:
     def _reload(self):
         self.model = CarrierModel(journal_paths=self.model.journal_paths, journal_reader=None, dropout=self.model.dropout, droplist=self.model.droplist)
         self.model.register_status_change_callback(self.status_change)
+        self.model.register_music_change_callback(self.music_change)
         self.model.read_journals()
         self.apply_settings_to_model()
 
@@ -1363,6 +1387,531 @@ class CarrierController:
         else:
             self.view.show_message_box_warning('Warning', 'Please select one carrier and one carrier only!')
 
+    def button_click_open_route(self):
+        selected_row = self.get_selected_row(sheet=self.view.get_current_active_sheet())
+        if selected_row is not None:
+            carrierID = self.model.sorted_ids_display()[selected_row]
+            if carrierID in self.route_views.keys():
+                self.route_views[carrierID].popup.focus_set()
+                return
+            carrier_name = self.model.get_name(carrierID)
+            route_info = self.model.routes.get(carrierID, None)
+            route = None
+            if route_info is not None:
+                route = route_info['route']
+            route_view = RouteView(
+                self.view.root, carrier_name, route, lambda: self._close_route_view(carrierID),
+                window_size=self.settings.get('UI', 'route_window_size'),
+                on_waypoint_toggle=lambda row, checked: self._set_route_waypoint_done(carrierID, row, checked),
+            )
+            self.route_views[carrierID] = route_view
+            self.save_window_geometry_on_configure(route_view.popup)
+            route_view.button_plot_route.configure(command=lambda: self.button_click_open_route_plotter(carrierID))
+            route_view.button_import_route.configure(command=lambda: self.button_click_import_route(carrierID))
+            route_view.button_set_ladder_route_up.configure(command=lambda: self.button_click_set_ladder_route_up(carrierID))
+            route_view.button_set_ladder_route_down.configure(command=lambda: self.button_click_set_ladder_route_down(carrierID))
+            route_view.button_clear_route.configure(command=lambda: self.button_click_clear_route(carrierID))
+        else:
+            self.view.show_message_box_warning('Warning', 'Please select one carrier and one carrier only!')
+
+    def _close_route_view(self, carrierID:int):
+        route_plotter = self.route_plotter_views.get(carrierID)
+        if route_plotter is not None:
+            route_plotter.close()
+        self._close_route_import_progress(carrierID)
+        self.route_views.pop(carrierID, None)
+
+    def button_click_open_route_plotter(self, carrierID:int):
+        route_plotter = self.route_plotter_views.get(carrierID)
+        if route_plotter is not None:
+            route_plotter.popup.focus_set()
+            return
+        if carrierID in self.model.routes and not self.view.show_message_box_askyesno(
+            'Warning', 'This carrier already has a route plotted. Do you want to overwrite it?',
+        ):
+            return
+        carrier_name = self.model.get_name(carrierID)
+        current_system = self.model.get_current_or_destination_system(carrierID)
+        self.route_plotter_views[carrierID] = RoutePlotterView(
+            self.view.root,
+            self.route_views[carrierID].popup,
+            carrier_name,
+            current_system,
+            self.model.get_capacity_used(carrierID),
+            self.model.get_cargo_tonnage(carrierID),
+            on_close=lambda: self._close_route_plotter(carrierID),
+            on_system_name_changed=lambda field, system_name: self.autocomplete_route_plotter_system(carrierID, field, system_name),
+            on_system_selected=lambda field, system_name: self.select_route_plotter_system(carrierID, field, system_name),
+            on_plot_route=lambda capacity_used: self.button_click_plot_route(carrierID, capacity_used),
+        )
+        self._resolve_initial_route_plotter_start_system(carrierID, current_system)
+
+    def _close_route_plotter(self, carrierID:int):
+        self._cancel_route_plotter_autocomplete(carrierID)
+        self._route_plotter_plotting.pop(carrierID, None)
+        self.route_plotter_views.pop(carrierID, None)
+
+    def autocomplete_route_plotter_system(self, carrierID:int, field:Literal['start', 'end'], system_name:str):
+        key = (carrierID, field)
+        request_id = self._route_plotter_autocomplete_request_ids.get(key, 0) + 1
+        self._route_plotter_autocomplete_request_ids[key] = request_id
+        self._route_plotter_system_search_results.pop(key, None)
+        self._route_plotter_selected_systems.pop(key, None)
+        self._update_route_plotter_plot_button_state(carrierID)
+
+        after_id = self._route_plotter_autocomplete_after_ids.pop(key, None)
+        if after_id is not None:
+            self.root.after_cancel(after_id)
+
+        route_plotter = self.route_plotter_views.get(carrierID)
+        if route_plotter is None:
+            return
+        route_plotter.set_system_suggestions(field, [])
+        if not system_name.strip():
+            return
+
+        self._route_plotter_autocomplete_after_ids[key] = self.root.after(
+            AUTOCOMPLETE_DEBOUNCE_MS,
+            lambda: self._start_route_plotter_system_search(carrierID, field, request_id, system_name),
+        )
+
+    def _resolve_initial_route_plotter_start_system(self, carrierID:int, system_name:str|None):
+        system_name = system_name or ''
+        key = (carrierID, 'start')
+        request_id = self._route_plotter_autocomplete_request_ids.get(key, 0) + 1
+        self._route_plotter_autocomplete_request_ids[key] = request_id
+        if not system_name.strip():
+            self._clear_initial_route_plotter_start_system(carrierID, system_name)
+            return
+        threading.Thread(
+            target=self._search_route_plotter_systems,
+            args=(carrierID, 'start', request_id, system_name, True),
+            daemon=True,
+        ).start()
+
+    def _start_route_plotter_system_search(self, carrierID:int, field:Literal['start', 'end'], request_id:int, system_name:str):
+        key = (carrierID, field)
+        self._route_plotter_autocomplete_after_ids.pop(key, None)
+        if not self._is_current_route_plotter_autocomplete_request(carrierID, field, request_id):
+            return
+        threading.Thread(
+            target=self._search_route_plotter_systems,
+            args=(carrierID, field, request_id, system_name),
+            daemon=True,
+        ).start()
+
+    def _search_route_plotter_systems(self, carrierID:int, field:Literal['start', 'end'], request_id:int, system_name:str, is_initial_start:bool=False):
+        try:
+            systems = searchSystems(system_name)
+        except Exception:
+            systems = []
+        self._queue_ui_callback(
+            self._show_route_plotter_system_suggestions,
+            carrierID,
+            field,
+            request_id,
+            systems,
+            is_initial_start,
+        )
+
+    def _show_route_plotter_system_suggestions(self, carrierID:int, field:Literal['start', 'end'], request_id:int, systems:list[dict[str, int | str]], is_initial_start:bool=False):
+        if not self._is_current_route_plotter_autocomplete_request(carrierID, field, request_id):
+            return
+        route_plotter = self.route_plotter_views.get(carrierID)
+        if route_plotter is None:
+            return
+
+        key = (carrierID, field)
+        system_results = {
+            system['name']: system
+            for system in systems
+            if isinstance(system.get('name'), str) and system.get('id64') is not None
+        }
+        self._route_plotter_system_search_results[key] = system_results
+
+        if is_initial_start:
+            system_name = route_plotter.get_system_name('start')
+            selected_system = next(
+                (
+                    system
+                    for name, system in system_results.items()
+                    if name.casefold() == system_name.casefold()
+                ),
+                None,
+            )
+            if selected_system is None:
+                self._clear_initial_route_plotter_start_system(carrierID, system_name)
+                return
+            route_plotter.select_system('start', str(selected_system['name']))
+            return
+
+        route_plotter.set_system_suggestions(field, list(system_results))
+
+    def _clear_initial_route_plotter_start_system(self, carrierID:int, system_name:str):
+        route_plotter = self.route_plotter_views.get(carrierID)
+        if route_plotter is None:
+            return
+        key = (carrierID, 'start')
+        self._route_plotter_system_search_results.pop(key, None)
+        self._route_plotter_selected_systems.pop(key, None)
+        route_plotter.clear_system('start')
+        self._update_route_plotter_plot_button_state(carrierID)
+        self.view.show_message_box_warning(
+            'System not found',
+            f'{system_name or "The current system"} is not available in Spansh and has been cleared.',
+        )
+
+    def select_route_plotter_system(self, carrierID:int, field:Literal['start', 'end'], system_name:str):
+        key = (carrierID, field)
+        system = self._route_plotter_system_search_results.get(key, {}).get(system_name)
+        if system is None:
+            self._route_plotter_selected_systems.pop(key, None)
+        else:
+            self._route_plotter_selected_systems[key] = system
+        self._update_route_plotter_plot_button_state(carrierID)
+
+    def _update_route_plotter_plot_button_state(self, carrierID:int):
+        route_plotter = self.route_plotter_views.get(carrierID)
+        if route_plotter is None:
+            return
+        selections_complete = all(
+            self._selected_route_system(carrierID, field) is not None
+            for field in ('start', 'end')
+        )
+        route_plotter.set_plot_route_enabled(
+            selections_complete and carrierID not in self._route_plotter_plotting,
+        )
+
+    def _selected_route_system(self, carrierID:int, field:Literal['start', 'end']):
+        system = self._route_plotter_selected_systems.get((carrierID, field))
+        if system is not None and system['name'] == self.route_plotter_views[carrierID].get_system_name(field):
+            return system
+        return None
+
+    def button_click_plot_route(self, carrierID:int, capacity_used_text:str):
+        start_system = self._selected_route_system(carrierID, 'start')
+        end_system = self._selected_route_system(carrierID, 'end')
+        if start_system is None or end_system is None:
+            self.view.show_message_box_warning('System selection required', 'Select a start and end system from the Spansh suggestions before plotting a route.')
+            self._update_route_plotter_plot_button_state(carrierID)
+            return
+
+        try:
+            capacity_used = int(capacity_used_text.strip())
+        except ValueError:
+            self.view.show_message_box_warning('Invalid capacity used', 'Capacity used must be a whole number.')
+            return
+
+        total_capacity = self.model.get_total_capacity(carrierID)
+        if not isinstance(total_capacity, int):
+            self.view.show_message_box_warning('Capacity unavailable', 'The carrier total capacity is unavailable, so the route cannot be plotted.')
+            return
+        if not 0 <= capacity_used <= total_capacity:
+            self.view.show_message_box_warning('Invalid capacity used', f'Capacity used must be between 0 and {total_capacity:,}.')
+            return
+
+        self._close_route_import_progress(carrierID)
+        request_id = object()
+        self._route_plotter_plotting[carrierID] = request_id
+        self._update_route_plotter_plot_button_state(carrierID)
+        threading.Thread(
+            target=self._plot_route,
+            args=(
+                carrierID,
+                request_id,
+                str(start_system['id64']),
+                str(end_system['id64']),
+                total_capacity,
+                capacity_used,
+            ),
+            daemon=True,
+        ).start()
+
+    def _plot_route(self, carrierID:int, request_id:object, start_system_id64:str, end_system_id64:str, total_capacity:int, capacity_used:int):
+        try:
+            job_id = plotRoute(
+                start_system_id64,
+                end_system_id64,
+                total_capacity,
+                15000 if self.model.is_squadron_carrier(carrierID) else 25000,
+                capacity_used,
+            )
+        except Exception as error:
+            self._queue_ui_callback(self._route_plot_failed, carrierID, request_id, str(error))
+            return
+        self._queue_ui_callback(self._route_plot_submitted, carrierID, request_id, job_id)
+
+    def _route_plot_submitted(self, carrierID:int, request_id:object, job_id:str):
+        if self._route_plotter_plotting.get(carrierID) is not request_id:
+            return
+        self.route_plotter_views[carrierID].close()
+        route_view = self.route_views.get(carrierID)
+        if route_view is not None:
+            route_view.popup.focus_set()
+        self._start_route_import(carrierID, job_id)
+
+    def _start_route_import(self, carrierID:int, route_id:str):
+        if carrierID not in self.route_views:
+            return
+        self._cancel_route_requests(carrierID)
+
+        request_id = object()
+        progress_window, progress_bar = self.view.show_indeterminate_progress_bar(
+            'Importing route',
+            'Importing route from Spansh...',
+        )
+        self._route_import_progress_windows[carrierID] = request_id, progress_window, progress_bar
+        progress_window.protocol('WM_DELETE_WINDOW', lambda: self._close_route_import_progress(carrierID, request_id))
+        threading.Thread(
+            target=self._fetch_route_for_import,
+            args=(carrierID, request_id, route_id),
+            daemon=True,
+        ).start()
+
+    def _cancel_route_requests(self, carrierID:int):
+        self._close_route_import_progress(carrierID)
+        if self._route_plotter_plotting.pop(carrierID, None) is not None:
+            self._update_route_plotter_plot_button_state(carrierID)
+
+    def _fetch_route_for_import(self, carrierID:int, request_id:object, route_id:str):
+        try:
+            route = getRoute(route_id)
+        except Exception as error:
+            self._queue_ui_callback(self._route_import_failed, carrierID, request_id, str(error))
+            return
+        self._queue_ui_callback(self._complete_route_import, carrierID, request_id, route)
+
+    def _complete_route_import(self, carrierID:int, request_id:object, route:pd.DataFrame):
+        if not self._close_route_import_progress(carrierID, request_id):
+            return
+        try:
+            self._store_imported_route(carrierID, route)
+        except Exception as error:
+            self.view.show_message_box_warning('Route import failed', f'Could not import the route from Spansh:\n{error}')
+
+    def _route_import_failed(self, carrierID:int, request_id:object, error:str):
+        if self._close_route_import_progress(carrierID, request_id):
+            self.view.show_message_box_warning('Route import failed', f'Could not retrieve the route from Spansh:\n{error}')
+
+    def _close_route_import_progress(self, carrierID:int, request_id:object|None=None) -> bool:
+        progress = self._route_import_progress_windows.get(carrierID)
+        if progress is None or (request_id is not None and progress[0] is not request_id):
+            return False
+        _, progress_window, progress_bar = self._route_import_progress_windows.pop(carrierID)
+        try:
+            progress_bar.stop()
+            progress_window.destroy()
+        except TclError:
+            pass
+        return True
+
+    def _route_plot_failed(self, carrierID:int, request_id:object, error:str):
+        if self._route_plotter_plotting.get(carrierID) is not request_id:
+            return
+        self._route_plotter_plotting.pop(carrierID)
+        self._update_route_plotter_plot_button_state(carrierID)
+        self.view.show_message_box_warning('Route plotting failed', f'Spansh could not create or retrieve the route:\n{error}')
+
+    def _is_current_route_plotter_autocomplete_request(self, carrierID:int, field:Literal['start', 'end'], request_id:int) -> bool:
+        return (
+            carrierID in self.route_plotter_views
+            and self._route_plotter_autocomplete_request_ids.get((carrierID, field)) == request_id
+        )
+
+    def _cancel_route_plotter_autocomplete(self, carrierID:int):
+        for field in ('start', 'end'):
+            key = (carrierID, field)
+            self._route_plotter_autocomplete_request_ids[key] = self._route_plotter_autocomplete_request_ids.get(key, 0) + 1
+            self._route_plotter_system_search_results.pop(key, None)
+            self._route_plotter_selected_systems.pop(key, None)
+            after_id = self._route_plotter_autocomplete_after_ids.pop(key, None)
+            if after_id is not None:
+                self.root.after_cancel(after_id)
+
+    def button_click_import_route(self, carrierID:int):
+        clipboard = self.root.clipboard_get()
+        # print(f'Clipboard content: {clipboard}')
+        regex = re.compile(r'^https://([www]\.)?spansh\.co\.uk/fleet-carrier/results/([A-F0-9\-]+)')
+        match = regex.match(clipboard)
+        if match is None:
+            self.view.show_message_box_warning('Warning', 'Clipboard does not contain a valid Spansh route URL')
+            return
+        routeId = match.groups()[1]
+        # print(f'Found routeId: {routeId}')
+        self._start_route_import(carrierID, routeId)
+
+    def _update_route_after_jump(self, carrierID:int):
+        # Run on the UI thread so route changes and window closure cannot interleave.
+        route_info = self.model.routes.get(carrierID)
+        if route_info is None:
+            self.auto_set_ladder_route(carrierID)
+            return
+
+        route = route_info['route']
+        progress = route_info['progress']
+        if progress >= len(route):
+            return
+        next_progress = get_route_progress(route['System Name'].tolist(), progress, self.model.get_current_system(carrierID))
+        self._save_route_progress(carrierID, route_info, next_progress)
+
+    def _set_route_waypoint_done(self, carrierID:int, row:int, checked:bool):
+        route_info = self.model.routes.get(carrierID)
+        if route_info is None or not 0 <= row < route_info['length']:
+            return
+
+        progress = route_info['progress']
+        next_progress = max(progress, row + 1) if checked else min(progress, row)
+        try:
+            self._save_route_progress(carrierID, route_info, next_progress)
+        except OSError as error:
+            self.view.show_message_box_warning('Could not save route progress', str(error))
+            return
+        self.update_tables_fast(datetime.now(timezone.utc))
+
+    def _save_route_progress(self, carrierID:int, route_info:dict, next_progress:int):
+        progress = route_info['progress']
+        if next_progress == progress:
+            return
+
+        route = route_info['route']
+        changed_rows = route.index[min(progress, next_progress):max(progress, next_progress)]
+        done = next_progress > progress
+        updated = route.copy()
+        updated.loc[changed_rows, 'Done'] = done
+        write_route_csv(getRoutePath(carrierID), updated)
+        route.loc[changed_rows, 'Done'] = done
+        route_info['progress'] = next_progress
+        # Resolve the current window here; it may have closed or reopened while queued.
+        route_view = self.route_views.get(carrierID)
+        if route_view is not None:
+            route_view.set_data(route)
+
+    def _store_imported_route(self, carrierID:int, route:pd.DataFrame, progress_catch_up:bool=False):
+        df = route.reindex(columns=[
+            'Done', 'System Name', 'Jumps Remaining', 'Distance', 'Remaining Distance',
+            'Fuel Left', 'Tritium in Market', 'Fuel Used', 'Icy Ring', 'Restock?', 'Restock Amount'
+        ]).reset_index(drop=True)
+        waypoints = df['System Name'].tolist()
+        if not waypoints or any(not isinstance(name, str) or not name.strip() for name in waypoints):
+            raise ValueError('The route does not include valid system names')
+
+        current_system = self.model.get_current_system(carrierID)
+        progress = get_route_progress(waypoints if progress_catch_up else waypoints[:1], 0, current_system)
+        df['Done'] = False
+        df.loc[df.index[:progress], 'Done'] = True
+        write_route_csv(getRoutePath(carrierID), df)
+        self.model.routes[carrierID] = {
+            'route': df,
+            'progress': progress,
+            'length': len(route)
+        }
+
+        if carrierID in self.route_views:
+            self.route_views[carrierID].set_data(df)
+
+    def handle_ladder_route(self, carrierID:int, direction:Literal['up', 'down']):
+        df_route = pd.DataFrame(ladder_route_up if direction == 'up' else ladder_route_down, columns=[
+            'Done', 'System Name', 'Jumps Remaining', 'Distance', 'Remaining Distance',
+            'Fuel Left', 'Tritium in Market', 'Fuel Used', 'Icy Ring', 'Restock?', 'Restock Amount'
+        ]).fillna("")
+        df_route.loc[:, 'Remaining Distance'] = [f'{sum(df_route['Distance']) - sum(df_route.iloc[:i+1, df_route.columns.get_loc('Distance')]):.2f}' for i in range(len(df_route))]
+
+        self._store_imported_route(carrierID, df_route, progress_catch_up=True)
+
+    def button_click_set_ladder_route_up(self, carrierID:int):
+        self._set_manual_ladder_route(carrierID, 'up')
+
+    def button_click_set_ladder_route_down(self, carrierID:int):
+        self._set_manual_ladder_route(carrierID, 'down')
+
+    def _set_manual_ladder_route(self, carrierID:int, direction:Literal['up', 'down']):
+        if carrierID in self.model.routes and not self.view.show_message_box_askyesno(
+            'Warning', 'This carrier already has a route plotted. Do you want to overwrite it?',
+        ):
+            return
+        try:
+            self.handle_ladder_route(carrierID, direction)
+        except (OSError, ValueError) as error:
+            self.view.show_message_box_warning('Could not set ladder route', str(error))
+            return
+        self._cancel_route_requests(carrierID)
+
+    def auto_set_ladder_route(self, carrierID:int):
+        if not self.settings.get('route', 'auto_set_ladder_route'):
+            return
+        route = self.model.routes.get(carrierID, None)
+        if route is not None:
+            return
+        current_system = self.model.get_current_system(carrierID)
+        if current_system is None:
+            return
+        if current_system in ladder_systems:
+            if current_system in ['Col 285 Sector YF-D c13-18', 'Wregoe NA-W b57-4']:
+                direction = 'up'
+            elif current_system == 'HIP 58832':
+                direction = 'down'
+            elif self.model.get_cargo_tonnage(carrierID) > 2000:
+                if current_system in ladder_route_up['System Name']:
+                    direction = 'up'
+                else:
+                    return
+            else:
+                direction = 'down'
+            
+            self.handle_ladder_route(carrierID, direction)
+
+    def auto_set_ladder_route_all(self):
+        if not self.settings.get('route', 'auto_set_ladder_route'):
+            return
+        for carrierID in self.model.sorted_ids_display():
+            self.auto_set_ladder_route(carrierID)
+
+    def button_click_clear_route(self, carrierID:int):
+        try:
+            route_path = getRoutePath(carrierID)
+            if route_path is None:
+                raise OSError('Carrier route storage is unavailable')
+            os.remove(route_path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            self.view.show_message_box_warning('Could not clear route', str(error))
+            return
+
+        self._cancel_route_requests(carrierID)
+        self.model.routes.pop(carrierID, None)
+        route_view = self.route_views.get(carrierID)
+        if route_view is not None:
+            route_view.set_data(None)
+        self.update_tables_fast(datetime.now(timezone.utc))
+
+    def music_change(self, fid:str, music_tracks:list[str]) -> None:
+        if len(music_tracks) < 3:
+            return
+        # print(f'Music change detected for FID: {fid}, tracks: {music_tracks}')
+        if music_tracks[0] != 'FleetCarrier_Managment' or music_tracks[1] in ['FleetCarrier_Managment', 'GalaxyMap'] or music_tracks[2] != 'GalaxyMap':
+            # print(f'Music change ignored for FID: {fid}, tracks: {music_tracks}')
+            return
+        carrierID = self.model.get_owned_carrier(fid)
+        route = self.model.routes.get(carrierID, None)
+        if route is None:
+            # print(f'No route found for carrierID: {carrierID}')
+            return
+
+        progress = route['progress']
+        if progress == route['length']:
+            # print(f'Route for carrierID: {carrierID} is already complete.')
+            return
+
+        if route['route'].at[progress, 'Done']:
+            # print(f'Current step for carrierID: {carrierID} is already marked as done.')
+            return
+
+        system = route['route'].at[progress, 'System Name']
+        # print(f'Copying system name to clipboard for {self.model.get_name(carrierID)}, system: {system}')
+        
+        self.copy_to_clipboard(system)
+
     def setup_tray_icon(self):
         if self.view.checkbox_minimize_to_tray_var.get():
             if sys.platform in ['win32', 'linux']:
@@ -1420,9 +1969,24 @@ class CarrierController:
             self.minimize_hint_sent = True
         self.root.withdraw()
 
-    def save_window_size_on_resize(self):
-        self.root.bind('<Configure>', self._on_configure)
+    def save_window_geometry_on_configure(self, popup: Toplevel | None = None):
+        window = popup if popup is not None else self.root
+        key = 'route_window_size' if popup is not None else 'window_size'
+        last_geometry = window.geometry() if window.winfo_ismapped() else None
 
-    @debounce(10)
-    def _on_configure(self, event):
-        self.settings.set_config('UI', 'window_size', value=f'{self.root.winfo_width()}x{self.root.winfo_height()}')
+        def on_configure(event):
+            nonlocal last_geometry
+            # The window binding also receives Configure events from child widgets.
+            if event.widget is not window or (popup is not None and popup.state() != 'normal'):
+                return
+            geometry = window.geometry()
+            if last_geometry is not None and geometry != last_geometry:
+                self._on_configure(key, geometry)
+            last_geometry = geometry
+
+        window.bind('<Configure>', on_configure, add='+')
+
+    @debounce(5)
+    def _on_configure(self, key: str, geometry: str):
+        self.settings.set_config('UI', key, value=geometry)
+        self.settings.merge_config()

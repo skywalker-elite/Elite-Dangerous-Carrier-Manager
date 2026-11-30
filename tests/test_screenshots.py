@@ -26,10 +26,10 @@ def test_sample_journals_render_every_tab_and_trade_dialog_offline(tk_root, tmp_
             'PTN-123', 'NAC-123', 'DEC-OMM',
         ]
         rows = ctl.view.sheet_jumps.get_sheet_data()
-        assert rows[1][5] == 'Jumping'
-        assert rows[1][6] == 'N16 (Wregoe NA-W b57-4)'
-        assert rows[1][7] == 'Star'
-        assert rows[1][8] == '0 h 14 m 42 s'
+        assert rows[1][6] == 'Jumping'
+        assert rows[1][7] == 'N16 (Wregoe NA-W b57-4)'
+        assert rows[1][8] == 'Star'
+        assert rows[1][9] == '0 h 14 m 42 s'
         assert ctl.model.get_rows_pending_decom() == [2]
         assert ctl.view.clock_utc.cget('text') == '05:06:47'
         assert ctl.view.label_version.cget('text') == getCurrentVersion()
