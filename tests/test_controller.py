@@ -12,6 +12,8 @@ import pytest
 import controller as module
 from controller import CarrierController, JournalEventHandler
 from config import SAVE_CACHE_INTERVAL, UPDATE_INTERVAL
+from tests.journal_helpers import append_events, event, sample_events, write_journal
+from utility import getRoutePath, write_route_csv
 
 
 class Scheduler:
@@ -104,6 +106,12 @@ def test_ui_dispatch_after_window_destruction_is_safe(ctl):
     assert ctl._ui_callbacks.empty()
 
 
+def test_music_change_ignores_incomplete_history(ctl):
+    ctl.music_change('F1', ['FleetCarrier_Managment'])
+
+    ctl.model.get_owned_carrier.assert_not_called()
+
+
 @pytest.mark.parametrize('retry', [True, False])
 def test_journal_update_error_obeys_retry_or_cancel(ctl, retry):
     ctl.model.read_journals.side_effect = OSError('temporarily unavailable')
@@ -155,6 +163,25 @@ def test_cache_clear_missing_file_does_not_reload(ctl, tmp_path, monkeypatch):
     ctl._drain_ui_callbacks()
     ctl.reload.assert_not_called()
     ctl.view.show_message_box_info.assert_called_once()
+
+
+def test_reload_restores_music_history_and_copies_next_waypoint(ctl, tmp_path):
+    journal = write_journal(tmp_path, [
+        *sample_events(), event('Music', 0, MusicTrack='MainMenu'),
+        event('Music', 1, MusicTrack='FleetCarrier_Managment'),
+        event('Music', 1, MusicTrack='Starport'),
+    ])
+    write_route_csv(getRoutePath(1), pd.DataFrame({'Done': [True, False], 'System Name': ['Sol', 'Achenar']}))
+    ctl.model = SimpleNamespace(journal_paths=[str(tmp_path)], dropout=False, droplist=None)
+    ctl.apply_settings_to_model = Mock()
+    copied = Queue()
+    ctl.copy_to_clipboard = copied.put
+
+    ctl._reload()
+    append_events(journal, event('Music', 2, MusicTrack='GalaxyMap'))
+    ctl.model.read_journals()
+
+    assert copied.get(timeout=2) == 'Achenar'
 
 
 @pytest.fixture

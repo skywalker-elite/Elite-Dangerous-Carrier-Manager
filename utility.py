@@ -15,8 +15,13 @@ from collections import deque
 from functools import wraps
 from os.path import join
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING
 from config import timer_slope_thresholds, SUPABASE_URL, SUPABASE_KEY
 from decos import rate_limited
+
+if TYPE_CHECKING:
+    from pandas import DataFrame
 
 HTTP_SESSION = requests.Session()
 
@@ -228,6 +233,35 @@ def getNotesPath() -> str|None:
         return None
     else:
         return os.path.join(settings_dir, 'notes.csv')
+
+def getRoutePath(carrierID:int) -> str|None:
+    """
+    Path to the csv file where the app stores the specified carrier's route.
+    """
+    settings_dir = getSettingsDir()
+    if settings_dir is None:
+        return None
+    else:
+        return os.path.join(settings_dir, 'routes', f'route_{carrierID}.csv')
+
+def write_route_csv(route_path: str | Path | None, route: 'DataFrame') -> None:
+    if route_path is None:
+        raise OSError('Carrier route storage is unavailable')
+
+    route_dir = Path(route_path).parent
+    route_dir.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(
+            mode='w', encoding='utf-8', newline='', dir=route_dir,
+            suffix='.tmp', delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            route.to_csv(temporary, index=False)
+        os.replace(temporary_path, route_path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 def getInfoHash(journal_timestamp:datetime, timer:int, carrierID:int) -> str:
     h = hashlib.sha256()

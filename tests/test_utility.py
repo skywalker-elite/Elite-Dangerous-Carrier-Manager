@@ -64,6 +64,7 @@ def test_local_settings_notes_and_cache_paths_stay_in_app_dir(tmp_path):
     settings = Path(utility.getSettingsPath())
     assert settings.parent == Path(utility.getSettingsDir())
     assert Path(utility.getNotesPath()).parent == settings.parent
+    assert Path(utility.getRoutePath(123)) == settings.parent / 'routes' / 'route_123.csv'
     assert Path(utility.getConfigSettingsPath()).parent == settings.parent
     first = utility.getCachePath("1", ["journal-one", "journal-two"])
     assert first == utility.getCachePath("1", ["journal-one", "journal-two"])
