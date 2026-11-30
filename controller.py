@@ -404,6 +404,13 @@ class CarrierController:
                         current_system=self.model.get_current_system(carrierID, use_custom_name=True), current_body=self.model.get_current_body(carrierID),
                         other_system=None, other_body=None,
                         timestamp=self.model.get_cooldown_cancel_hammer_countdown(carrierID), ping=notification_settings.get('jump_cancelled_discord_public_ping'))
+        elif status_new == 'idle' and status_old == 'jumping':
+            # A suspended app can miss the entire cooldown of a jump or a cancellation.
+            carrier = self.model.get_carriers()[carrierID]
+            departure = carrier['latest_depart']
+            cancellation = carrier['last_cancel']
+            if departure is not None and (cancellation is None or departure > cancellation['timestamp']):
+                self._queue_ui_callback(self._update_route_after_jump, carrierID)
         elif status_new == 'idle' and status_old in ['cool_down', 'cool_down_cancel']:
             # cool down complete
             # print(f'{self.model.get_name(carrierID)} ({self.model.get_callsign(carrierID)}) has finished cool down and is ready to jump')
@@ -1167,6 +1174,7 @@ class CarrierController:
     def _reload(self):
         self.model = CarrierModel(journal_paths=self.model.journal_paths, journal_reader=None, dropout=self.model.dropout, droplist=self.model.droplist)
         self.model.register_status_change_callback(self.status_change)
+        self.model.register_music_change_callback(self.music_change)
         self.model.read_journals()
         self.apply_settings_to_model()
 
@@ -1567,16 +1575,22 @@ class CarrierController:
         if route_plotter is None:
             return
         selections_complete = all(
-            (carrierID, field) in self._route_plotter_selected_systems
+            self._selected_route_system(carrierID, field) is not None
             for field in ('start', 'end')
         )
         route_plotter.set_plot_route_enabled(
             selections_complete and carrierID not in self._route_plotter_plotting,
         )
 
+    def _selected_route_system(self, carrierID:int, field:Literal['start', 'end']):
+        system = self._route_plotter_selected_systems.get((carrierID, field))
+        if system is not None and system['name'] == self.route_plotter_views[carrierID].get_system_name(field):
+            return system
+        return None
+
     def button_click_plot_route(self, carrierID:int, capacity_used_text:str):
-        start_system = self._route_plotter_selected_systems.get((carrierID, 'start'))
-        end_system = self._route_plotter_selected_systems.get((carrierID, 'end'))
+        start_system = self._selected_route_system(carrierID, 'start')
+        end_system = self._selected_route_system(carrierID, 'end')
         if start_system is None or end_system is None:
             self.view.show_message_box_warning('System selection required', 'Select a start and end system from the Spansh suggestions before plotting a route.')
             self._update_route_plotter_plot_button_state(carrierID)
@@ -1592,8 +1606,8 @@ class CarrierController:
         if not isinstance(total_capacity, int):
             self.view.show_message_box_warning('Capacity unavailable', 'The carrier total capacity is unavailable, so the route cannot be plotted.')
             return
-        if not 0 <= capacity_used <= 60000:
-            self.view.show_message_box_warning('Invalid capacity used', f'Capacity used must be between 0 and {60000:,}.')
+        if not 0 <= capacity_used <= total_capacity:
+            self.view.show_message_box_warning('Invalid capacity used', f'Capacity used must be between 0 and {total_capacity:,}.')
             return
 
         self._close_route_import_progress(carrierID)
@@ -1618,7 +1632,7 @@ class CarrierController:
             job_id = plotRoute(
                 start_system_id64,
                 end_system_id64,
-                60000 if self.model.is_squadron_carrier(carrierID) else 25000,
+                total_capacity,
                 15000 if self.model.is_squadron_carrier(carrierID) else 25000,
                 capacity_used,
             )

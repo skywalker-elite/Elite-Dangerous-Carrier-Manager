@@ -1,5 +1,6 @@
 """Saved route recovery and progression through missed carrier jumps."""
 import os
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,7 +9,7 @@ import pandas as pd
 import pytest
 
 from controller import CarrierController
-from tests.journal_helpers import append_events, event, freeze_clock, make_model, sample_events, stamp
+from tests.journal_helpers import NOW, append_events, event, freeze_clock, make_model, sample_events, stamp
 from utility import getRoutePath
 
 
@@ -62,6 +63,38 @@ def test_restart_uses_new_location_without_jumping_to_earlier_visited_duplicate(
     model = make_model(tmp_path, records)
     assert model.routes[1]['progress'] == 4
     assert pd.read_csv(route_file, keep_default_na=False)['Done'].tolist() == [True] * 4
+
+
+@pytest.mark.parametrize('cancelled', [False, True])
+def test_live_route_progress_after_sleeping_through_cooldown(tmp_path, monkeypatch, cancelled):
+    freeze_clock(monkeypatch)
+    route_file = save_route(['Sol', 'Sol', 'Achenar', 'Achenar'], [True, False, False, False],
+                            pd.Timestamp(stamp(-10)).timestamp())
+    model = make_model(tmp_path, [*sample_events(),
+        event('CarrierJumpRequest', -3600, CarrierID=1, SystemName='Sol', DepartureTime=stamp(-2700)),
+        event('CarrierJumpRequest', -20, CarrierID=1, SystemName='Achenar', DepartureTime=stamp(880)),
+    ])
+    assert model.get_status(1) == 'jumping'
+
+    ctl = CarrierController.__new__(CarrierController)
+    ctl.model = model
+    ctl.route_views = {}
+    ctl.notification_settings = ctl.notification_settings_carrier = {}
+    ctl.webhook_handler_carrier = {}
+    ctl.webhook_handler = ctl.webhook_handler_public = None
+    ctl._queue_ui_callback = lambda callback, *args: callback(*args)
+    model._callback_status_change = ctl.status_change
+
+    if cancelled:
+        append_events(next(tmp_path.glob('Journal.*.log')), event('CarrierJumpCancelled', 60, CarrierID=1))
+        model.read_journals()
+    for seconds in (1200, 1201):
+        model.update_carriers(NOW + timedelta(seconds=seconds))
+
+    assert model.get_status(1) == 'idle'
+    expected = [True, False, False, False] if cancelled else [True, True, True, False]
+    assert model.routes[1]['progress'] == sum(expected)
+    assert pd.read_csv(route_file)['Done'].tolist() == expected
 
 
 def test_failed_progress_save_retains_old_file_and_can_be_retried(tmp_path, monkeypatch):

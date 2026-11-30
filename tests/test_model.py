@@ -50,6 +50,19 @@ def test_complete_journal_has_expected_finance_services_and_tables(carrier):
     assert_tables_render(carrier)
 
 
+def test_owned_carrier_switches_to_replacement_across_reload(tmp_path):
+    records = sample_events()
+    model = make_model(tmp_path, records)
+    journal = next(tmp_path.glob('Journal.*.log'))
+    refresh(model, journal,
+            event('CarrierBuy', 1, CarrierID=2, Callsign='DEF-456', Location='Sol'),
+            dict(records[3], timestamp=stamp(2), CarrierID=2, Callsign='DEF-456', Name='Replacement'),
+            dict(records[3], timestamp=stamp(-1), PendingDecommission=True))
+
+    assert model.get_owned_carrier('F1') == 2
+    assert CarrierModel([str(tmp_path)]).get_owned_carrier('F1') == 2
+
+
 @pytest.mark.parametrize('squadron,capacity', [(False, 25000), (True, 60000)])
 @pytest.mark.parametrize('with_space_usage', [True, False])
 def test_route_capacity_with_or_without_space_usage(tmp_path, squadron, capacity, with_space_usage):

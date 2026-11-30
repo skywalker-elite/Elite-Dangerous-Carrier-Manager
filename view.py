@@ -900,13 +900,14 @@ class RoutePlotterView:
         self.popup.columnconfigure(0, pad=1, weight=1)
         self.popup.protocol("WM_DELETE_WINDOW", self.close)
         self._select_system_suggestion_command = self.popup.register(self._select_system_suggestion)
+        system_edited = self.popup.register(self._system_name_edited)
 
         self.label_start_system = ttk.Label(self.popup, text='Start System:')
         self.label_start_system.grid(row=0, column=0, padx=10, pady=10, sticky='w')
-        self.cbox_start_system = ttk.Combobox(self.popup, values=[start_system], state='normal')
+        self.cbox_start_system = ttk.Combobox(self.popup, values=[start_system], state='normal',
+                                              validate='key', validatecommand=(system_edited, 'start', '%P'))
         self.cbox_start_system.set(start_system)
         self.cbox_start_system.grid(row=0, column=1, padx=10, pady=10, sticky='w')
-        self.cbox_start_system.bind('<KeyRelease>', lambda event: self.on_system_name_changed('start', self.cbox_start_system.get()))
         self.cbox_start_system.bind('<FocusOut>', self._hide_system_suggestions_on_focus_change, add='+')
         self.cbox_start_system.bind('<Button-1>', lambda event: self.hide_system_suggestions(), add='+')
         self.cbox_start_system.bind('<Escape>', lambda event: self.hide_system_suggestions(), add='+')
@@ -914,9 +915,9 @@ class RoutePlotterView:
 
         self.label_end_system = ttk.Label(self.popup, text='End System:')
         self.label_end_system.grid(row=0, column=2, padx=10, pady=10, sticky='w')
-        self.cbox_end_system = ttk.Combobox(self.popup, values=[], state='normal')
+        self.cbox_end_system = ttk.Combobox(self.popup, values=[], state='normal',
+                                            validate='key', validatecommand=(system_edited, 'end', '%P'))
         self.cbox_end_system.grid(row=0, column=3, padx=10, pady=10, sticky='w')
-        self.cbox_end_system.bind('<KeyRelease>', lambda event: self.on_system_name_changed('end', self.cbox_end_system.get()))
         self.cbox_end_system.bind('<FocusOut>', self._hide_system_suggestions_on_focus_change, add='+')
         self.cbox_end_system.bind('<Button-1>', lambda event: self.hide_system_suggestions(), add='+')
         self.cbox_end_system.bind('<Escape>', lambda event: self.hide_system_suggestions(), add='+')
@@ -988,6 +989,12 @@ class RoutePlotterView:
     def get_system_name(self, field:Literal['start', 'end']) -> str:
         combobox = self.cbox_start_system if field == 'start' else self.cbox_end_system
         return combobox.get()
+
+    def _system_name_edited(self, field:Literal['start', 'end'], proposed:str) -> bool:
+        # Tk validates entry edits (including paste) separately from combobox selections.
+        if proposed != self.get_system_name(field):
+            self.on_system_name_changed(field, proposed)
+        return True
 
     def select_system(self, field:Literal['start', 'end'], system_name:str):
         combobox = self.cbox_start_system if field == 'start' else self.cbox_end_system

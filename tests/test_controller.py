@@ -12,6 +12,8 @@ import pytest
 import controller as module
 from controller import CarrierController, JournalEventHandler
 from config import SAVE_CACHE_INTERVAL, UPDATE_INTERVAL
+from tests.journal_helpers import append_events, event, sample_events, write_journal
+from utility import getRoutePath
 
 
 class Scheduler:
@@ -161,6 +163,25 @@ def test_cache_clear_missing_file_does_not_reload(ctl, tmp_path, monkeypatch):
     ctl._drain_ui_callbacks()
     ctl.reload.assert_not_called()
     ctl.view.show_message_box_info.assert_called_once()
+
+
+def test_reload_restores_music_history_and_copies_next_waypoint(ctl, tmp_path):
+    journal = write_journal(tmp_path, [
+        *sample_events(), event('Music', 0, MusicTrack='MainMenu'),
+        event('Music', 1, MusicTrack='FleetCarrier_Managment'),
+        event('Music', 1, MusicTrack='Starport'),
+    ])
+    pd.DataFrame({'Done': [True, False], 'System Name': ['Sol', 'Achenar']}).to_csv(getRoutePath(1), index=False)
+    ctl.model = SimpleNamespace(journal_paths=[str(tmp_path)], dropout=False, droplist=None)
+    ctl.apply_settings_to_model = Mock()
+    copied = Queue()
+    ctl.copy_to_clipboard = copied.put
+
+    ctl._reload()
+    append_events(journal, event('Music', 2, MusicTrack='GalaxyMap'))
+    ctl.model.read_journals()
+
+    assert copied.get(timeout=2) == 'Achenar'
 
 
 @pytest.fixture

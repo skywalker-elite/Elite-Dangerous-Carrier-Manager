@@ -34,7 +34,8 @@ def route_requests(monkeypatch):
     ctl._store_imported_route = Mock()
 
     def make_plotter(*args, on_close, **kwargs):
-        return Mock(close=Mock(side_effect=on_close))
+        return Mock(close=Mock(side_effect=on_close),
+                    get_system_name=Mock(side_effect={'start': 'Sol', 'end': 'Sirius'}.__getitem__))
 
     workers = []
 
@@ -46,15 +47,49 @@ def route_requests(monkeypatch):
     return ctl, workers
 
 
-def submit_plot(ctl):
-    ctl._route_plotter_selected_systems.update({(1, 'start'): {'id64': 10}, (1, 'end'): {'id64': 20}})
-    ctl.button_click_plot_route(1, '2000')
+def submit_plot(ctl, capacity='2000'):
+    ctl._route_plotter_selected_systems.update({
+        (1, 'start'): {'id64': 10, 'name': 'Sol'}, (1, 'end'): {'id64': 20, 'name': 'Sirius'},
+    })
+    ctl.button_click_plot_route(1, capacity)
 
 
 def deliver_next_result(ctl, workers):
     workers.pop(0)()
     callback, args, kwargs = ctl._ui_callbacks.get_nowait()
     callback(*args, **kwargs)
+
+
+def test_submit_rejects_a_selection_that_differs_from_the_displayed_system(route_requests):
+    ctl, workers = route_requests
+    ctl.button_click_open_route_plotter(1)
+    plotter = ctl.route_plotter_views[1]
+    plotter.get_system_name.side_effect = {'start': 'Sol', 'end': 'Alioth'}.__getitem__
+
+    submit_plot(ctl)
+
+    assert not workers
+    plotter.set_plot_route_enabled.assert_called_with(False)
+    assert ctl.view.show_message_box_warning.call_args.args[0] == 'System selection required'
+
+
+@pytest.mark.parametrize('total_capacity, mass', [(25000, 25000), (60000, 15000)])
+def test_capacity_limit_matches_carrier_in_request(route_requests, monkeypatch, total_capacity, mass):
+    ctl, workers = route_requests
+    ctl.model.get_total_capacity.return_value = total_capacity
+    ctl.model.is_squadron_carrier.return_value = total_capacity == 60000
+    plot_route = Mock(return_value='job')
+    monkeypatch.setattr(module, 'plotRoute', plot_route)
+    ctl.button_click_open_route_plotter(1)
+
+    submit_plot(ctl, str(total_capacity + 1))
+    assert not workers
+    ctl.view.show_message_box_warning.assert_called_once_with(
+        'Invalid capacity used', f'Capacity used must be between 0 and {total_capacity:,}.')
+
+    submit_plot(ctl, str(total_capacity))
+    workers.pop()()
+    plot_route.assert_called_once_with('10', '20', total_capacity, mass, total_capacity)
 
 
 def test_failing_or_closing_replacement_plot_preserves_active_route(route_requests, monkeypatch):

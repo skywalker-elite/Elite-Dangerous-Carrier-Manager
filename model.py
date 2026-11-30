@@ -355,7 +355,7 @@ class CarrierModel:
         self.custom_order = []
         self._squadron_abbv_mapping = {}
         self._callback_status_change = lambda carrierID, status_old, status_new: print(f'{self.get_name(carrierID)} status changed from {status_old} to {status_new}')
-        self._callback_music_change = lambda fid, music_tracks: print(f'{self.get_name(self.get_owned_carrier(fid))} music changed, sequence: {music_tracks}')
+        self._callback_music_change = lambda fid, music_tracks: print(f'{fid} music changed, sequence: {music_tracks}')
         self.df_commodities = pd.read_csv(getResourcePath(path.join('3rdParty', 'aussig.BGS-Tally', 'commodity.csv')))
         self.df_commodities['symbol'] = self.df_commodities['symbol'].str.lower()
         self.df_commodities = self.df_commodities.set_index('symbol')
@@ -723,6 +723,10 @@ class CarrierModel:
                 self.carriers[carrierID]['SquadronName'] = self.cmdr_squadrons.get(self.carrier_owners.get(carrierID, None), None)
 
     def process_music_tracks(self, music_tracks, first_read:bool=True):
+        if first_read:
+            self.cmdr_music.clear()
+            # Full reads are newest-first. A stable sort keeps same-second tracks in journal order.
+            music_tracks = sorted(music_tracks, key=lambda track: track['timestamp'])
         fids = set()
         for music_track in music_tracks:
             track_name = music_track.get('MusicTrack')
@@ -1469,11 +1473,14 @@ class CarrierModel:
             active_trades['Price'] = active_trades['Price'].apply(lambda x: f'{int(x):,}')
             return active_trades[['Carrier Name', 'CarrierID', 'Trade Type', 'Amount', 'Commodity', 'Price', 'Time Set (Local)']]
 
-    def get_owned_carrier(self, fid: str) -> str|None:
-        for carrierID, owner_fid in self.carrier_owners.items():
-            if fid == owner_fid:
-                return carrierID
-        return None
+    def get_owned_carrier(self, fid: str) -> int|None:
+        # A commander's journals can retain personal carriers they have since replaced.
+        owned = (carrierID for carrierID, owner in self.carrier_owners.items()
+                 if owner == fid and carrierID in self.carriers)
+        earliest = datetime.min.replace(tzinfo=timezone.utc)
+        return max(owned, default=None, key=lambda cid: (
+            self.carriers[cid].get('TimeBought') or self.carriers[cid].get('StatTime') or earliest
+        ))
     
     class ActiveJournalInfo(NamedTuple):
         fid: str

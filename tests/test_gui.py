@@ -180,6 +180,24 @@ def route_plotter(tk_root):
     return plotter
 
 
+@pytest.mark.parametrize('field', ['start', 'end'])
+def test_route_plotter_tracks_paste_and_preserves_selections_on_cursor_keys(tk_root, route_plotter, field):
+    combo = getattr(route_plotter, f'cbox_{field}_system')
+    combo.focus_force()
+    tk_root.update()
+    route_plotter.select_system(field, 'Sirius')
+    combo.event_generate('<KeyRelease-Left>')
+    route_plotter.on_system_selected.assert_called_once_with(field, 'Sirius')
+    route_plotter.on_system_name_changed.assert_not_called()
+
+    # Exercise Tk's paste binding without touching the system clipboard.
+    combo.tk.eval('proc ::tk::GetSelection {widget selection} {return Alioth}')
+    combo.selection_range(0, 'end')
+    combo.event_generate('<<Paste>>')
+    assert combo.get() == 'Alioth'
+    route_plotter.on_system_name_changed.assert_called_with(field, 'Alioth')
+
+
 @pytest.mark.parametrize(('capacity', 'expected', 'submit'), [
     ('12000+500', '12500', False),
     ('12000 - 500 + 25', '11525', False),
