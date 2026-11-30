@@ -380,6 +380,9 @@ class CarrierModel:
             route_path = getRoutePath(carrierID)
             if route_path is None:
                 continue
+            os.makedirs(os.path.dirname(route_path), exist_ok=True)
+            if not os.path.exists(route_path):
+                continue
             try:
                 saved_at = datetime.fromtimestamp(os.path.getmtime(route_path), timezone.utc)
                 route = pd.read_csv(route_path, keep_default_na=False, dtype={'Done': bool, 'System Name': str})

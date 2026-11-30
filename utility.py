@@ -242,7 +242,7 @@ def getRoutePath(carrierID:int) -> str|None:
     if settings_dir is None:
         return None
     else:
-        return os.path.join(settings_dir, f'route_{carrierID}.csv')
+        return os.path.join(settings_dir, 'routes', f'route_{carrierID}.csv')
 
 def write_route_csv(route_path: str | None, route: 'DataFrame') -> None:
     if route_path is None:
