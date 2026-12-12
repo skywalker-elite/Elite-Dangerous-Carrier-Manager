@@ -13,7 +13,7 @@ from math import isfinite
 from datetime import datetime, timezone, timedelta
 from humanize import naturaltime
 from random import random
-from typing import Callable, Literal, NamedTuple, Sequence
+from typing import Callable, Iterator, Literal, NamedTuple, Sequence
 from collections import namedtuple, deque
 from utility import getHMS, getHammerCountdown, getResourcePath, getJournalPath, getRoutePath, write_route_csv
 from config import PADLOCK, CD, CD_cancel, JUMPLOCK, ladder_systems, AVG_JUMP_CAL_WINDOW, ASSUME_DECCOM_AFTER
@@ -687,6 +687,45 @@ class CarrierModel:
                 keep.iloc[:2] = True
                 fc_jumps = fc_jumps[keep].reset_index(drop=True)
             self.carriers[carrierID]['jumps'] = fc_jumps.copy()
+
+    def get_jump_history(self) -> Iterator[tuple[int, pd.DataFrame]]:
+        """Rebuild the pre-v1.6.4 full jump history for bulk timer reporting."""
+        reader = self.journal_reader
+        # Snapshot both append-only lists at the same completed journal update.
+        counts = reader._last_items_count
+        jump_requests = reader._jump_requests[:counts['jump_requests']]
+        jump_cancels = reader._jump_cancels[:counts['jump_cancels']]
+        for events in (jump_requests, jump_cancels):
+            events.sort(key=lambda event: event['timestamp'], reverse=True)
+
+        jumps = pd.DataFrame(jump_requests + jump_cancels, columns=['CarrierID', 'timestamp', 'event', 'SystemName', 'Body', 'BodyID', 'DepartureTime']).sort_values('timestamp', ascending=False)
+        for carrierID in self.sorted_ids_display():
+            fc_jumps = jumps[jumps['CarrierID'] == carrierID][['timestamp', 'event', 'SystemName', 'Body', 'BodyID', 'DepartureTime']].copy()
+            fc_jumps['timestamp'] = fc_jumps['timestamp'].apply(lambda x: datetime.strptime(x, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc))
+            if len(fc_jumps) == 0:
+                continue
+            cancelled = []
+            flag = False
+            for item in range(len(fc_jumps)):
+                if fc_jumps.iloc[item]['event'] == 'CarrierJumpCancelled':
+                    flag = True
+                    cancelled.append(None)
+                elif flag:
+                    cancelled.append(True)
+                    flag = False
+                else:
+                    cancelled.append(False)
+            fc_jumps['cancelled'] = cancelled
+            fc_jumps = fc_jumps[fc_jumps['cancelled'] == False].drop(['event', 'cancelled'], axis=1)
+            # Only historical records support inferring a missing departure time.
+            fc_jumps_no_departure_time = fc_jumps[fc_jumps['DepartureTime'].isna() &
+                (fc_jumps['timestamp'] < datetime(year=2022, month=12, day=1, tzinfo=timezone.utc))].copy()
+            fc_jumps_no_departure_time['DepartureTime'] = fc_jumps_no_departure_time['timestamp'] + timedelta(minutes=15)
+            fc_jumps_with_departure_time = fc_jumps[fc_jumps['DepartureTime'].notna()].copy()
+            fc_jumps_with_departure_time['DepartureTime'] = fc_jumps_with_departure_time['DepartureTime'].apply(lambda x: datetime.strptime(x, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc))
+            fc_jumps = pd.concat([fc_jumps_with_departure_time, fc_jumps_no_departure_time])
+            fc_jumps = fc_jumps.sort_values('timestamp', ascending=False)
+            yield carrierID, fc_jumps
 
     def process_trade_orders(self, trade_orders, first_read:bool=True):
         if len(trade_orders) != 0:

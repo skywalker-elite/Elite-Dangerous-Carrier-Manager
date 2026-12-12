@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 import pickle
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pandas as pd
 import pytest
@@ -12,7 +12,7 @@ import pytest
 import controller as module
 from controller import CarrierController, JournalEventHandler
 from config import SAVE_CACHE_INTERVAL, UPDATE_INTERVAL
-from tests.journal_helpers import append_events, event, sample_events, write_journal
+from tests.journal_helpers import append_events, event, freeze_clock, make_model, sample_events, stamp, write_journal
 from utility import getRoutePath, write_route_csv
 
 
@@ -182,6 +182,78 @@ def test_reload_restores_music_history_and_copies_next_waypoint(ctl, tmp_path):
     ctl.model.read_journals()
 
     assert copied.get(timeout=2) == 'Achenar'
+
+
+@pytest.mark.integration
+def test_report_timer_history_submits_old_and_recent_jumps(ctl, tmp_path, monkeypatch):
+    freeze_clock(monkeypatch)
+
+    def jump(days_ago, carrier_id=1):
+        plotted = -days_ago * 86400
+        return event('CarrierJumpRequest', plotted, CarrierID=carrier_id, SystemName='Sol',
+                     Body='Sol', BodyID=0, DepartureTime=stamp(plotted + 900))
+
+    eligible = [jump(days) for days in (120, 90, 7, 1)]
+    records = [
+        event('CarrierBuy', -130 * 86400, CarrierID=1, Callsign='ABC-123', Location='Sol'),
+        event('CarrierBuy', -130 * 86400, CarrierID=2, Callsign='DEF-456', Location='Sol'),
+        jump(100), event('CarrierJumpCancelled', -100 * 86400 + 60, CarrierID=1),
+        jump(95, carrier_id=2), *eligible,
+    ]
+    ctl.model = make_model(tmp_path, sorted(records, key=lambda record: record['timestamp']))
+    ctl.model.add_ignore_list(['DEF-456'])
+    ctl.auth_handler = Mock()
+    ctl.auth_handler.is_logged_in.return_value = True
+
+    sent = []
+
+    def submit(endpoint, body):
+        assert endpoint == 'submit-bulk-report'
+        sent.extend(body)
+        return {'ok': True, 'inserted': 0, 'skipped': len(body)}
+
+    ctl.auth_handler.invoke_edge.side_effect = submit
+    totals = ctl.report_timer_history()
+
+    assert totals == (4, 0, 4)
+    assert sorted(pd.Timestamp(row['journal_timestamp']) for row in sent) == [
+        pd.Timestamp(record['timestamp']) for record in eligible]
+    assert len(ctl.model.get_carriers()[1]['jumps']) == 2  # Live history stays bounded.
+
+
+def test_declining_timer_history_does_not_open_progress(ctl):
+    ctl.auth_handler = Mock()
+    ctl.view.show_message_box_askyesno.return_value = False
+    ctl.button_click_report_timer_history()
+    ctl.view.show_indeterminate_progress_bar.assert_not_called()
+
+
+@pytest.mark.parametrize('report_fails', [False, True])
+def test_timer_history_progress_closes_before_showing_result(ctl, report_fails):
+    ctl.auth_handler = Mock()
+    ctl.view.show_message_box_askyesno.return_value = True
+    window, bar = Mock(), Mock()
+    ctl.view.show_indeterminate_progress_bar.return_value = window, bar
+    ctl._executioner = Mock()
+    future = Future()
+    ctl._executioner.submit.return_value = future
+    ctl.button_click_report_timer_history()
+    window.update.assert_called_once()
+    ctl._executioner.submit.assert_called_once_with(ctl.report_timer_history)
+
+    if report_fails:
+        future.set_exception(ValueError('invalid journal'))
+        result_dialog = ctl.view.show_message_box_warning
+    else:
+        future.set_result((1, 1, 0))
+        result_dialog = ctl.view.show_message_box_info
+    closed_at_result = []
+    result_dialog.side_effect = lambda *_: closed_at_result.append(window.destroy.called)
+    bar.stop.assert_not_called()
+    window.destroy.assert_not_called()
+    ctl._drain_ui_callbacks()
+    bar.stop.assert_called_once()
+    assert closed_at_result == [True]
 
 
 @pytest.fixture
