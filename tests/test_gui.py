@@ -1,5 +1,8 @@
 """Finite real-Tk/model smoke coverage; no watchers, services or infinite loops."""
+from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
+from threading import Event
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import Mock
 from tkinter import ttk
@@ -17,6 +20,7 @@ from view import CarrierView, RoutePlotterView
 from tests.journal_helpers import (
     NOW, append_events, event, freeze_clock, sample_events, write_journal,
 )
+from tests.test_popups import descendants
 
 pytestmark = [pytest.mark.gui, pytest.mark.integration]
 
@@ -340,6 +344,66 @@ def test_timer_report_link_opens_fdev_issue(timer_app, activation):
     link.event_generate(activation)
     ctl.root.update()
     timer_app.browser.assert_called_once_with(url='https://issues.frontierstore.net/issue-detail/72422')
+
+
+def test_confirmed_timer_history_shows_progress_through_upload(timer_app, monkeypatch):
+    ctl = timer_app.controller
+    root, view = ctl.root, ctl.view
+    root.deiconify()
+    view.tab_controller.select(view.tab_options)
+    root.update()
+    wait_window = root.wait_window
+
+    def confirm(dialog):
+        dialog.update_idletasks()
+        yes = next(button for button in descendants(dialog, ttk.Button) if button.cget('text') == 'Yes')
+        root.after_idle(yes.invoke)
+        wait_window(dialog)
+
+    monkeypatch.setattr(root, 'wait_window', confirm)
+    result = Mock()
+    monkeypatch.setattr(view, 'show_message_box_info', result)
+    finish_generation, uploading, finish_upload = Event(), Event(), Event()
+
+    def generate():
+        assert finish_generation.wait(5), 'Generation was never released'
+        return pd.DataFrame([{'timer': 900}])
+
+    def submit(endpoint, body):
+        uploading.set()
+        assert finish_upload.wait(5), 'Upload was never released'
+        return {'ok': True, 'inserted': len(body), 'skipped': 0}
+
+    def update_until(condition):
+        deadline = monotonic() + 3
+        while not condition():
+            assert monotonic() < deadline, 'Tk did not reach the expected state'
+            root.update()
+            sleep(0.01)
+
+    monkeypatch.setattr(ctl, 'generate_timer_history', generate)
+    ctl.auth_handler.invoke_edge.side_effect = submit
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        ctl._executioner = executor
+        try:
+            view.button_report_timer_history.invoke()
+            bar, = descendants(root, ttk.Progressbar)
+            window = bar.winfo_toplevel()
+            assert window.winfo_viewable() and bar.winfo_viewable()
+            finish_generation.set()
+            assert uploading.wait(3), 'Report did not reach the upload'
+            ctl._drain_ui_callbacks()
+            assert window.winfo_exists() and bar.winfo_viewable()
+            initial_value = bar['value']
+            update_until(lambda: bar['value'] != initial_value)
+            result.assert_not_called()
+        finally:
+            finish_generation.set()
+            finish_upload.set()
+        update_until(lambda: result.called)
+
+    assert not window.winfo_exists()
+    result.assert_called_once_with('Success', 'Submitted 1 jump timers, 1 accepted, 0 skipped.')
 
 
 def test_initial_mixed_accounts_render_separate_carriers(tk_root, tmp_path, monkeypatch):

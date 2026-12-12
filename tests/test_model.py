@@ -299,6 +299,7 @@ def test_recent_jump_missing_departure_time_preserves_usable_model(tmp_path):
     del damaged['DepartureTime']
     carrier = make_model(tmp_path, sample_events() + [damaged])
     assert carrier.get_name(1) == 'Test Carrier'
+    assert all(jumps.empty for _, jumps in carrier.get_jump_history())
     assert_tables_render(carrier)
 
 
@@ -308,6 +309,8 @@ def test_legacy_jump_without_departure_time_uses_fifteen_minutes(tmp_path):
     del old['DepartureTime']
     carrier = make_model(tmp_path, sample_events() + [old])
     assert carrier.get_latest_departure(1).isoformat() == '2022-01-01T12:15:00+00:00'
+    history = dict(carrier.get_jump_history())[1]
+    assert history['DepartureTime'].tolist() == [pd.Timestamp('2022-01-01T12:15:00Z')]
 
 
 def test_full_incremental_and_cache_resume_have_equivalent_supported_outputs(tmp_path):

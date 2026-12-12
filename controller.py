@@ -27,7 +27,7 @@ from pystray import Icon, Menu, MenuItem
 from PIL import Image
 from supabase import FunctionsHttpError
 from humanize import naturaltime, ordinal
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from numpy import datetime64
 from auth import AuthHandler
 from route_parser import getRoute, plotRoute, searchSystems
@@ -1272,8 +1272,7 @@ class CarrierController:
 
     def generate_timer_history(self) -> pd.DataFrame:
         payloads = []
-        for carrierID in self.model.sorted_ids_display():
-            jumps: pd.DataFrame = self.model.get_carriers()[carrierID]['jumps']
+        for carrierID, jumps in self.model.get_jump_history():
             for _, jump in jumps.iterrows():
                 jump_plot_timestamp = jump['timestamp']
                 departure_time = jump.get('DepartureTime', None)
@@ -1323,13 +1322,27 @@ class CarrierController:
         ):
             return
 
-        # spawn a background thread so the UI stays responsive
-        thread_report_history = threading.Thread(target=self._run_report_timer_history, daemon=True)
-        thread_report_history.start()
+        progress_window, progress_bar = self.view.show_indeterminate_progress_bar(
+            'Report timer history', 'Preparing and submitting jump timer history...')
+        progress_window.update()
 
-    def _run_report_timer_history(self):
+        def close_progress():
+            if progress_window.winfo_exists():
+                progress_bar.stop()
+                progress_window.destroy()
+
         try:
-            submitted, inserted, skipped = self.report_timer_history()
+            future = self._executioner.submit(self.report_timer_history)
+        except RuntimeError as e:
+            close_progress()
+            self.view.show_message_box_warning('Error', f'Could not start timer history reporting.\n{e}')
+            return
+        future.add_done_callback(lambda done: self._queue_ui_callback(self._finish_report_timer_history, done, close_progress))
+
+    def _finish_report_timer_history(self, future: Future, close_progress: Callable[[], None]):
+        close_progress()
+        try:
+            submitted, inserted, skipped = future.result()
             if submitted is None:
                 box = 'warning'; title = 'Error'; msg = 'Error reporting jump timer history, please try again later'
             elif submitted > 0:
@@ -1344,7 +1357,7 @@ class CarrierController:
         except Exception:
             box = 'warning'; title = 'Error'; msg = f'Error reporting jump timer history\n{traceback.format_exc()}'
 
-        self._queue_ui_callback(getattr(self.view, f'show_message_box_{box}'), title, msg)
+        getattr(self.view, f'show_message_box_{box}')(title, msg)
 
     def button_click_timer_contributions(self):
         if not self.auth_handler.is_logged_in():
